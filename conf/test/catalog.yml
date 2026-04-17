@@ -4,7 +4,3 @@
 # Keep inference output in memory for fast, side-effect-free tests.
 inference_predictions_df:
   type: MemoryDataset
-
-# Avoid writing zero-shot outputs during tests.
-zero_shot_judgement:
-  type: MemoryDataset
