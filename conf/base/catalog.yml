@@ -298,12 +298,6 @@ zero_shot_hybrid:
 zero_shot_comparison:
   type: MemoryDataset
 
-zero_shot_judgement:
-  type: json.JSONDataset
-  filepath: data/07_model_output/zero_shot_judgement.json
-  save_args:
-    indent: 2
-
 # Training pipeline datasets
 labeled_training_csv:
   type: pandas.CSVDataset
