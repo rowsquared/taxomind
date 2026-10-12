@@ -68,6 +68,9 @@ source_dir = "src"
 addopts = """
 --cov-report term-missing \
 --cov src/taxomind -ra"""
+markers = [
+    "slow: loads real model checkpoints (deselect with -m 'not slow')",
+]
 
 [tool.coverage.report]
 fail_under = 0
