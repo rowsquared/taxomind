@@ -10,7 +10,7 @@ class FakeAgent:
         self.calls = []
         self.fail_if = fail_if or (lambda text, criteria: False)
 
-    def predict(self, state, questions, max_len=None):
+    def predict(self, state, questions, max_len=None, head_max_len=None):
         ((qname, question),) = questions.items()
         criteria = question["criteria"]
         self.calls.append(
@@ -19,6 +19,7 @@ class FakeAgent:
                 "options": list(criteria),
                 "instructions": question["instructions"],
                 "max_len": max_len,
+                "head_max_len": head_max_len,
             }
         )
         if self.fail_if(state, criteria):

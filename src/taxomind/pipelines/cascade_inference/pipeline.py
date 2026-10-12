@@ -50,6 +50,7 @@ def create_core_pipeline(**kwargs) -> Pipeline:
                     "params:cascade.checkpoint",
                     "params:cascade.max_len",
                     "params:cascade.device",
+                    "params:cascade.head_max_len",
                 ],
                 outputs="cascade_laya_chooser",
                 name="load_laya_model",

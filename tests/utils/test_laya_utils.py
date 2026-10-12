@@ -46,7 +46,7 @@ def test_model_exception_is_captured():
 
 def test_choice_outside_options_is_invalid():
     class RogueAgent:
-        def predict(self, state, questions, max_len=None):
+        def predict(self, state, questions, max_len=None, head_max_len=None):
             ((qname, _),) = questions.items()
             return {"answers": {qname: {"choice": "Z", "probabilities": {"Z": 1.0}}}}
 
@@ -66,7 +66,7 @@ def test_over_length_prefers_sdk_truncation_flag():
         def __init__(self, truncated):
             self.truncated = truncated
 
-        def predict(self, state, questions, max_len=None):
+        def predict(self, state, questions, max_len=None, head_max_len=None):
             ((qname, _),) = questions.items()
             return {
                 "answers": {qname: {"choice": "A", "probabilities": {"A": 0.6, "B": 0.4}}},
@@ -80,6 +80,28 @@ def test_over_length_prefers_sdk_truncation_flag():
     short_but_cut = LayaChooser(TruncatingAgent(True), max_len=1024)
     short_but_cut.choose("short", {"A": "a", "B": "b"}, "pick")
     assert short_but_cut.over_length == 1
+
+
+def test_head_max_len_is_forwarded_to_the_agent(fake_agent):
+    LayaChooser(fake_agent, max_len=2048, head_max_len=768).choose("x", {"A": "a", "B": "b"}, "pick")
+    LayaChooser(fake_agent).choose("x", {"A": "a", "B": "b"}, "pick")
+    assert fake_agent.calls[0]["head_max_len"] == 768
+    assert fake_agent.calls[1]["head_max_len"] is None   # None -> checkpoint default
+
+
+def test_collapsed_options_are_counted():
+    class CollapsingAgent:
+        def predict(self, state, questions, max_len=None, head_max_len=None):
+            ((qname, _),) = questions.items()
+            return {
+                "answers": {qname: {"choice": "A", "probabilities": {"A": 0.6, "B": 0.4}}},
+                "usage": {"truncated": False, "options": {qname: {"total": 2, "distinct": 1, "tokens_per_option": 4}}},
+            }
+
+    chooser = LayaChooser(CollapsingAgent())
+    chooser.choose("x", {"A": "a", "B": "b"}, "pick")
+    assert chooser.options_collapsed == 1
+    assert chooser.over_length == 0
 
 
 def test_from_checkpoint_without_laya_raises_install_hint(monkeypatch):

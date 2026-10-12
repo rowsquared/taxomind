@@ -3,6 +3,10 @@ cascade:
   checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
   max_len: 1024
   device: null            # auto
+  # Token budget for the whole option block (checkpoint default 256 when null). With many
+  # options Laya cuts each one to (head_max_len-16)/n tokens, so definitions get dropped;
+  # head tokens count against max_len, leaving max_len - head_max_len for the query text.
+  head_max_len: null
   top_k: 20               # Path B candidate count
   max_options: 25         # wide-node guard for Path A
   max_depth: 10           # safety cap

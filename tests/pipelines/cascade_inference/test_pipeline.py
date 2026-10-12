@@ -25,6 +25,7 @@ def test_full_pipeline_reuses_inference_setup_and_needs_only_taxonomy_index():
     assert _free_data_inputs(pipe) == {"taxonomy_index"}
     assert "params:inference_query_input" in pipe.inputs()
     assert "params:cascade" in pipe.inputs()
+    assert "params:cascade.head_max_len" in pipe.inputs()
 
 
 def test_registry_exposes_cascade_inference():

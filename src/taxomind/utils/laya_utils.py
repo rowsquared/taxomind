@@ -40,12 +40,21 @@ def _is_blank(text: Any) -> bool:
 class LayaChooser:
     """Ask a Laya agent to pick exactly one option key for a text."""
 
-    def __init__(self, agent: Any, max_len: int = 1024, chars_per_token: float = 4.0):
+    def __init__(
+        self,
+        agent: Any,
+        max_len: int = 1024,
+        chars_per_token: float = 4.0,
+        head_max_len: Optional[int] = None,
+    ):
         self._agent = agent
         self.max_len = int(max_len)
+        # Token budget for the whole option block; None = checkpoint default.
+        self.head_max_len = None if head_max_len is None else int(head_max_len)
         self._chars_per_token = chars_per_token
         self.calls = 0
         self.over_length = 0
+        self.options_collapsed = 0
 
     @classmethod
     def from_checkpoint(
@@ -53,6 +62,7 @@ class LayaChooser:
         checkpoint: str,
         max_len: int = 1024,
         device: Optional[str] = None,
+        head_max_len: Optional[int] = None,
     ) -> "LayaChooser":
         """Load a checkpoint by Hub id, local path or Laya alias (e.g. "multilingual")."""
         try:
@@ -64,8 +74,11 @@ class LayaChooser:
             ) from exc
 
         agent = laya.load(checkpoint, device=device)
-        logger.info(f"Loaded Laya checkpoint {checkpoint} (max_len={max_len})")
-        return cls(agent, max_len=max_len)
+        logger.info(
+            f"Loaded Laya checkpoint {checkpoint} (max_len={max_len}, "
+            f"head_max_len={head_max_len or agent.cfg.get('head_max_len')})"
+        )
+        return cls(agent, max_len=max_len, head_max_len=head_max_len)
 
     def _estimate_over_length(self, text: str, options: Dict[str, str], instructions: str) -> bool:
         approx_tokens = (
@@ -99,7 +112,10 @@ class LayaChooser:
         start = time.perf_counter()
         try:
             result = self._agent.predict(
-                text, {_QUESTION_KEY: question}, max_len=self.max_len
+                text,
+                {_QUESTION_KEY: question},
+                max_len=self.max_len,
+                head_max_len=self.head_max_len,
             )
             answer = result["answers"][_QUESTION_KEY]
             code = answer.get("choice")
@@ -124,6 +140,9 @@ class LayaChooser:
             truncated = self._estimate_over_length(text, options, instructions)
         if truncated:
             self.over_length += 1
+        # Laya reports questions whose options were cut to identical token spans.
+        if isinstance(usage, dict) and usage.get("options"):
+            self.options_collapsed += 1
 
         if code not in options:
             return ChoiceResult(

@@ -84,12 +84,18 @@ def top_by_similarity(
     return [(codes[i], float(sims[i])) for i in order]
 
 
-def _log_over_length(chooser: LayaChooser, before: int, step: str) -> None:
+def _log_over_length(chooser: LayaChooser, before: int, step: str, collapsed_before: int = 0) -> None:
     added = chooser.over_length - before
     if added > 0:
         logger.warning(
             f"{step}: {added} Laya inputs likely exceed max_len={chooser.max_len} "
             "and were truncated"
+        )
+    collapsed = chooser.options_collapsed - collapsed_before
+    if collapsed > 0:
+        logger.warning(
+            f"{step}: {collapsed} Laya calls had options cut to identical token spans; "
+            "raise cascade.head_max_len or shorten option text"
         )
 
 
@@ -118,6 +124,7 @@ def route_topdown_laya(
     max_depth = int(cascade_params["max_depth"])
     instructions = cascade_params["instructions"]["topdown"]
     over_before = chooser.over_length
+    collapsed_before = chooser.options_collapsed
 
     rows = []
     for _, query in queries_embedded_df.iterrows():
@@ -155,17 +162,20 @@ def route_topdown_laya(
                     "code": result.code,
                     "prob": float(result.probs.get(result.code, 1.0)),
                     "narrowed": narrowed,
+                    "auto": not result.model_called,
                 }
             )
             current = result.code
             if current in leaves:
                 break
 
+        # Confidence of the last real decision: auto-selected single children are 1.0
+        decided = [step for step in path if not step["auto"]]
         rows.append(
             {
                 "query_id": query["query_id"],
                 "code_a": None if current == ROOT else current,
-                "conf_a": path[-1]["prob"] if path else None,
+                "conf_a": decided[-1]["prob"] if decided else (1.0 if path else None),
                 "path_a": path,
                 "laya_calls_a": calls,
                 "latency_ms_a": latency,
@@ -173,7 +183,7 @@ def route_topdown_laya(
             }
         )
 
-    _log_over_length(chooser, over_before, "Path A")
+    _log_over_length(chooser, over_before, "Path A", collapsed_before)
     logger.info(f"Path A routed {len(rows)} queries")
     return pd.DataFrame(rows)
 
@@ -204,6 +214,7 @@ def retrieve_and_choose_laya(
     top_k = int(cascade_params["top_k"])
     instructions = cascade_params["instructions"]["bottomup"]
     over_before = chooser.over_length
+    collapsed_before = chooser.options_collapsed
 
     rows = []
     for _, query in queries_embedded_df.iterrows():
@@ -227,7 +238,7 @@ def retrieve_and_choose_laya(
             }
         )
 
-    _log_over_length(chooser, over_before, "Path B")
+    _log_over_length(chooser, over_before, "Path B", collapsed_before)
     logger.info(f"Path B classified {len(rows)} queries (top_k={top_k})")
     return pd.DataFrame(rows)
 
@@ -377,6 +388,9 @@ def load_laya_model(
     checkpoint: str,
     max_len: int,
     device: Optional[str] = None,
+    head_max_len: Optional[int] = None,
 ) -> LayaChooser:
     """Load the Laya checkpoint once per run."""
-    return LayaChooser.from_checkpoint(checkpoint, max_len=max_len, device=device)
+    return LayaChooser.from_checkpoint(
+        checkpoint, max_len=max_len, device=device, head_max_len=head_max_len
+    )

@@ -90,7 +90,14 @@ def test_path_a_single_child_skips_model(make_queries, taxonomy_df, taxonomy_gra
     assert row["code_a"] == "B2_0"
     assert row["laya_calls_a"] == 2            # root + B's children; B2 -> B2_0 auto
     assert len(agent.calls) == 2
-    assert row["path_a"][-1] == {"level": 3, "code": "B2_0", "prob": 1.0, "narrowed": False}
+    assert row["path_a"][-1] == {"level": 3, "code": "B2_0", "prob": 1.0, "narrowed": False, "auto": True}
+
+
+def test_path_a_confidence_ignores_auto_selected_steps(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    # B2 -> B2_0 is auto-selected (prob 1.0); confidence must come from the B2 choice (0.9)
+    out, _ = _run_a(make_queries(["B B2"]), taxonomy_df, taxonomy_graph, retrieval_index, cascade_params)
+    assert out.iloc[0]["code_a"] == "B2_0"
+    assert out.iloc[0]["conf_a"] == 0.9
 
 
 def test_path_a_error_keeps_deepest_code(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
