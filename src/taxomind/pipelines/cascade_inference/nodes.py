@@ -176,3 +176,57 @@ def route_topdown_laya(
     _log_over_length(chooser, over_before, "Path A")
     logger.info(f"Path A routed {len(rows)} queries")
     return pd.DataFrame(rows)
+
+
+# ============================================================================
+# Path B: retrieval -> Laya
+# ============================================================================
+
+
+def retrieve_and_choose_laya(
+    queries_embedded_df: pd.DataFrame,
+    taxonomy_df: pd.DataFrame,
+    taxonomy_graph: Dict[str, List[str]],
+    retrieval_index: Dict[str, Any],
+    chooser: LayaChooser,
+    cascade_params: Dict[str, Any],
+) -> pd.DataFrame:
+    """Retrieve top-K leaves by label similarity, then one flat Laya choice."""
+    option_texts = build_option_texts(
+        taxonomy_df,
+        cascade_params["option_text"],
+        cascade_params["definition_max_chars"],
+    )
+    leaves = sorted(
+        leaf_codes(taxonomy_df, taxonomy_graph),
+        key=lambda code: retrieval_index["code_to_pos"][code],
+    )
+    top_k = int(cascade_params["top_k"])
+    instructions = cascade_params["instructions"]["bottomup"]
+    over_before = chooser.over_length
+
+    rows = []
+    for _, query in queries_embedded_df.iterrows():
+        candidates = top_by_similarity(query["embedding"], leaves, retrieval_index, top_k)
+        result = chooser.choose(
+            query["text"],
+            {code: option_texts[code] for code, _ in candidates},
+            instructions,
+        )
+        rows.append(
+            {
+                "query_id": query["query_id"],
+                "code_b": result.code,
+                "conf_b": (
+                    float(result.probs.get(result.code, 1.0)) if result.code else None
+                ),
+                "candidates_b": [{"code": c, "sim": s} for c, s in candidates],
+                "laya_calls_b": int(result.model_called),
+                "latency_ms_b": result.latency_ms,
+                "path_b_error": result.error,
+            }
+        )
+
+    _log_over_length(chooser, over_before, "Path B")
+    logger.info(f"Path B classified {len(rows)} queries (top_k={top_k})")
+    return pd.DataFrame(rows)

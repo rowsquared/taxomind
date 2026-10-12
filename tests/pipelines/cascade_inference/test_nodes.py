@@ -114,3 +114,42 @@ def test_path_a_respects_max_depth(make_queries, taxonomy_df, taxonomy_graph, re
     params = {**cascade_params, "max_depth": 1}
     out, _ = _run_a(make_queries(["B"]), taxonomy_df, taxonomy_graph, retrieval_index, params)
     assert out.iloc[0]["code_a"] == "B"
+
+
+# ---------------------------------------------------------------- Path B
+
+
+def _run_b(queries, taxonomy_df, taxonomy_graph, retrieval_index, params, agent=None):
+    agent = agent or FakeAgent()
+    chooser = LayaChooser(agent)
+    out = nodes.retrieve_and_choose_laya(
+        queries, taxonomy_df, taxonomy_graph, retrieval_index, chooser, params
+    )
+    return out, agent
+
+
+def test_path_b_candidates_are_top_k_leaves(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    queries = make_queries(["something B1_07"], vector_codes=["B1_07"])
+    out, agent = _run_b(queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params)
+    row = out.iloc[0]
+    leaves = nodes.leaf_codes(taxonomy_df, taxonomy_graph)
+    codes = [c["code"] for c in row["candidates_b"]]
+    assert len(codes) == cascade_params["top_k"]
+    assert set(codes) <= leaves
+    assert codes[0] == "B1_07"
+    sims = [c["sim"] for c in row["candidates_b"]]
+    assert sims == sorted(sims, reverse=True)
+    assert row["code_b"] == "B1_07"
+    assert row["conf_b"] == 0.9
+    assert row["laya_calls_b"] == 1
+    assert agent.calls[0]["instructions"] == "BU"
+
+
+def test_path_b_error_is_recorded(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    agent = FakeAgent(fail_if=lambda text, criteria: True)
+    out, _ = _run_b(make_queries(["x"]), taxonomy_df, taxonomy_graph, retrieval_index, cascade_params, agent)
+    row = out.iloc[0]
+    assert row["code_b"] is None
+    assert row["conf_b"] is None
+    assert row["path_b_error"].startswith("RuntimeError")
+    assert len(row["candidates_b"]) == cascade_params["top_k"]
