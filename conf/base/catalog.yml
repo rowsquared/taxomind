@@ -579,3 +579,16 @@ cascade_arbitrated_df:
 
 cascade_predictions_df:
   type: MemoryDataset
+
+cascade_eval_gold:
+  type: MemoryDataset
+
+cascade_eval_metrics:
+  type: json.JSONDataset
+  filepath: data/08_reporting/cascade_eval_metrics.json
+
+cascade_eval_comparison:
+  type: pandas.CSVDataset
+  filepath: data/08_reporting/cascade_eval_comparison.csv
+  save_args:
+    index: false
