@@ -153,3 +153,88 @@ def test_path_b_error_is_recorded(make_queries, taxonomy_df, taxonomy_graph, ret
     assert row["conf_b"] is None
     assert row["path_b_error"].startswith("RuntimeError")
     assert len(row["candidates_b"]) == cascade_params["top_k"]
+
+
+# ---------------------------------------------------------------- arbitration
+
+
+def _frames(code_a, code_b, conf_a=0.6, conf_b=0.7, text="pick A2 please"):
+    a = pd.DataFrame([{
+        "query_id": 0, "code_a": code_a, "conf_a": conf_a if code_a else None,
+        "path_a": [{"level": 1, "code": "A", "prob": 0.9, "narrowed": False}] if code_a else [],
+        "laya_calls_a": 2, "latency_ms_a": 2.0,
+        "path_a_error": None if code_a else "RuntimeError: boom",
+    }])
+    b = pd.DataFrame([{
+        "query_id": 0, "code_b": code_b, "conf_b": conf_b if code_b else None,
+        "candidates_b": [{"code": "A1", "sim": 0.9}], "laya_calls_b": 1, "latency_ms_b": 1.0,
+        "path_b_error": None if code_b else "RuntimeError: boom",
+    }])
+    q = pd.DataFrame([{"query_id": 0, "text": text}])
+    return a, b, q
+
+
+def _arb(a, b, q, taxonomy_df, cascade_params, agent=None):
+    agent = agent or FakeAgent()
+    out = nodes.arbitrate(a, b, q, taxonomy_df, LayaChooser(agent), cascade_params)
+    return out.iloc[0], agent
+
+
+def test_arbitrate_agree_skips_model(taxonomy_df, cascade_params):
+    row, agent = _arb(*_frames("A1", "A1"), taxonomy_df, cascade_params)
+    assert (row["final_code"], row["winner"], row["arbiter_used"]) == ("A1", "agree", False)
+    assert row["final_conf"] == 0.7
+    assert row["stopping_reason"] == "agree"
+    assert row["laya_calls"] == 3
+    assert agent.calls == []
+
+
+def test_arbitrate_disagree_calls_binary_arbiter(taxonomy_df, cascade_params):
+    row, agent = _arb(*_frames("A1", "A2"), taxonomy_df, cascade_params)
+    assert agent.calls[0]["options"] == ["A1", "A2"]
+    assert agent.calls[0]["instructions"] == "ARB"
+    assert (row["final_code"], row["winner"], row["arbiter_used"]) == ("A2", "B", True)
+    assert row["final_conf"] == 0.9
+    assert set(row["arbiter_probs"]) == {"A1", "A2"}
+    assert row["stopping_reason"] == "arbiter"
+    assert row["laya_calls"] == 4
+
+
+def test_arbitrate_only_one_path(taxonomy_df, cascade_params):
+    row, _ = _arb(*_frames(None, "A2"), taxonomy_df, cascade_params)
+    assert (row["final_code"], row["winner"], row["stopping_reason"]) == ("A2", "B_only", "single_path")
+    row, _ = _arb(*_frames("A1", None), taxonomy_df, cascade_params)
+    assert (row["final_code"], row["winner"]) == ("A1", "A_only")
+
+
+def test_arbitrate_arbiter_failure_falls_back_to_confidence(taxonomy_df, cascade_params):
+    agent = FakeAgent(fail_if=lambda text, criteria: True)
+    row, _ = _arb(*_frames("A1", "A2", conf_a=0.8, conf_b=0.3), taxonomy_df, cascade_params, agent)
+    assert (row["final_code"], row["winner"], row["stopping_reason"]) == ("A1", "fallback_conf", "fallback_conf")
+    assert row["error"].startswith("arbiter: RuntimeError")
+
+
+def test_arbitrate_both_null(taxonomy_df, cascade_params):
+    row, _ = _arb(*_frames(None, None), taxonomy_df, cascade_params)
+    assert row["final_code"] is None
+    assert (row["winner"], row["stopping_reason"]) == ("none", "laya_error")
+    assert "A: RuntimeError" in row["error"] and "B: RuntimeError" in row["error"]
+
+
+def test_format_has_inference_core_columns(taxonomy_df, cascade_params):
+    arbitrated = nodes.arbitrate(*_frames("A1", "A1"), taxonomy_df, LayaChooser(FakeAgent()), cascade_params)
+    out = nodes.format_cascade_predictions(arbitrated, taxonomy_df)
+    assert list(out.columns) == nodes.CORE_COLUMNS + nodes.CASCADE_COLUMNS
+    row = out.iloc[0]
+    assert (row["predicted_code"], row["predicted_label"], row["predicted_level"]) == ("A1", "Alpha one", 2)
+    assert row["query"] == "pick A2 please"
+    assert row["score"] == 0.7
+    assert bool(row["agreed"]) is True
+
+
+def test_format_null_prediction(taxonomy_df, cascade_params):
+    arbitrated = nodes.arbitrate(*_frames(None, None), taxonomy_df, LayaChooser(FakeAgent()), cascade_params)
+    row = nodes.format_cascade_predictions(arbitrated, taxonomy_df).iloc[0]
+    assert row["predicted_code"] is None
+    assert row["predicted_label"] is None
+    assert row["predicted_level"] is None

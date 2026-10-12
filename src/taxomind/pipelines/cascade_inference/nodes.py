@@ -230,3 +230,139 @@ def retrieve_and_choose_laya(
     _log_over_length(chooser, over_before, "Path B")
     logger.info(f"Path B classified {len(rows)} queries (top_k={top_k})")
     return pd.DataFrame(rows)
+
+
+# ============================================================================
+# Arbitration
+# ============================================================================
+
+
+def _decide(row: pd.Series, chooser: LayaChooser, option_texts: Dict[str, str], instructions: str) -> Dict[str, Any]:
+    code_a, code_b = row["code_a"], row["code_b"]
+    conf_a = row["conf_a"] if code_a else None
+    conf_b = row["conf_b"] if code_b else None
+
+    if code_a and code_b and code_a == code_b:
+        return {"final_code": code_a, "final_conf": max(conf_a, conf_b), "winner": "agree",
+                "stopping_reason": "agree", "arbiter_used": False}
+    if code_a and code_b:
+        result = chooser.choose(
+            row["text"],
+            {code_a: option_texts[code_a], code_b: option_texts[code_b]},
+            instructions,
+        )
+        if result.error:
+            pick_a = (conf_a or 0.0) >= (conf_b or 0.0)
+            return {"final_code": code_a if pick_a else code_b,
+                    "final_conf": conf_a if pick_a else conf_b,
+                    "winner": "fallback_conf", "stopping_reason": "fallback_conf",
+                    "arbiter_used": True, "arbiter_error": result.error,
+                    "arbiter_calls": int(result.model_called), "arbiter_latency": result.latency_ms}
+        return {"final_code": result.code,
+                "final_conf": float(result.probs.get(result.code, 1.0)),
+                "winner": "A" if result.code == code_a else "B",
+                "stopping_reason": "arbiter", "arbiter_used": True,
+                "arbiter_probs": result.probs,
+                "arbiter_calls": int(result.model_called), "arbiter_latency": result.latency_ms}
+    if code_a:
+        return {"final_code": code_a, "final_conf": conf_a, "winner": "A_only",
+                "stopping_reason": "single_path", "arbiter_used": False}
+    if code_b:
+        return {"final_code": code_b, "final_conf": conf_b, "winner": "B_only",
+                "stopping_reason": "single_path", "arbiter_used": False}
+    return {"final_code": None, "final_conf": None, "winner": "none",
+            "stopping_reason": "laya_error", "arbiter_used": False}
+
+
+def arbitrate(
+    path_a_df: pd.DataFrame,
+    path_b_df: pd.DataFrame,
+    queries_df: pd.DataFrame,
+    taxonomy_df: pd.DataFrame,
+    chooser: LayaChooser,
+    cascade_params: Dict[str, Any],
+) -> pd.DataFrame:
+    """Accept agreeing paths; otherwise a binary Laya choice between A and B."""
+    option_texts = build_option_texts(
+        taxonomy_df,
+        cascade_params["option_text"],
+        cascade_params["definition_max_chars"],
+    )
+    instructions = cascade_params["instructions"]["arbiter"]
+    merged = (
+        queries_df[["query_id", "text"]]
+        .merge(path_a_df, on="query_id", how="left")
+        .merge(path_b_df, on="query_id", how="left")
+    )
+    merged = merged.astype(object).where(merged.notna(), None)
+
+    rows = []
+    for _, row in merged.iterrows():
+        decision = _decide(row, chooser, option_texts, instructions)
+        errors = []
+        if row["path_a_error"]:
+            errors.append(f"A: {row['path_a_error']}")
+        if row["path_b_error"]:
+            errors.append(f"B: {row['path_b_error']}")
+        if decision.get("arbiter_error"):
+            errors.append(f"arbiter: {decision['arbiter_error']}")
+        out = row.to_dict()
+        out.update(
+            {
+                "final_code": decision["final_code"],
+                "final_conf": decision["final_conf"],
+                "winner": decision["winner"],
+                "stopping_reason": decision["stopping_reason"],
+                "arbiter_used": decision["arbiter_used"],
+                "arbiter_probs": decision.get("arbiter_probs"),
+                "laya_calls": int(row["laya_calls_a"] or 0)
+                + int(row["laya_calls_b"] or 0)
+                + decision.get("arbiter_calls", 0),
+                "latency_ms": float(row["latency_ms_a"] or 0.0)
+                + float(row["latency_ms_b"] or 0.0)
+                + decision.get("arbiter_latency", 0.0),
+                "error": "; ".join(errors) if errors else None,
+            }
+        )
+        rows.append(out)
+
+    result = pd.DataFrame(rows)
+    logger.info(
+        f"Arbitration: {result['winner'].value_counts().to_dict()}"
+    )
+    return result
+
+
+# ============================================================================
+# Output formatting
+# ============================================================================
+
+CORE_COLUMNS = [
+    "query_id", "query", "predicted_code", "predicted_label",
+    "predicted_level", "score", "path", "stopping_reason",
+]
+CASCADE_COLUMNS = [
+    "code_a", "conf_a", "code_b", "conf_b", "agreed", "arbiter_used",
+    "winner", "arbiter_probs", "candidates_b", "laya_calls", "latency_ms", "error",
+]
+
+
+def format_cascade_predictions(
+    arbitrated_df: pd.DataFrame,
+    taxonomy_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Shape the cascade output like ``inference_predictions_df`` plus cascade columns."""
+    labels = dict(zip(taxonomy_df["code"], taxonomy_df["label"]))
+    levels = dict(zip(taxonomy_df["code"], taxonomy_df["level"]))
+    df = arbitrated_df.copy()
+    df["query"] = df["text"]
+    df["predicted_code"] = df["final_code"]
+    df["predicted_label"] = df["final_code"].map(lambda c: labels.get(c) if c else None)
+    df["predicted_level"] = df["final_code"].map(
+        lambda c: int(levels[c]) if c in levels else None
+    )
+    df["score"] = df["final_conf"]
+    df["path"] = df["path_a"]
+    df["agreed"] = df["winner"] == "agree"
+    out = df[CORE_COLUMNS + CASCADE_COLUMNS]
+    return out.astype(object).where(out.notna(), None)
