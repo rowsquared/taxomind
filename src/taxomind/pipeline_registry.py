@@ -15,6 +15,9 @@ from taxomind.pipelines.error_analysis import (
 from taxomind.pipelines.enrich_taxonomy import (
     pipeline as enrich_taxonomy_pipeline,
 )
+from taxomind.pipelines.cascade_inference import (
+    pipeline as cascade_inference_pipeline,
+)
 
 
 def register_pipelines() -> dict[str, Pipeline]:
@@ -30,6 +33,7 @@ def register_pipelines() -> dict[str, Pipeline]:
     error_analysis_pipe = error_analysis_pipeline.create_pipeline()
     learning_pipe = learning_pipeline.create_pipeline()
     enrich_taxonomy_pipe = enrich_taxonomy_pipeline.create_pipeline()
+    cascade_inference_pipe = cascade_inference_pipeline.create_pipeline()
 
     pipelines = {
         "build_taxonomy": build_taxonomy_pipe,
@@ -38,6 +42,7 @@ def register_pipelines() -> dict[str, Pipeline]:
         "error_analysis": error_analysis_pipe,
         "learning_pipe": learning_pipe,
         "enrich_taxonomy": enrich_taxonomy_pipe,
+        "cascade_inference": cascade_inference_pipe,
     }
 
     return pipelines

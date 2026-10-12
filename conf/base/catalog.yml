@@ -559,3 +559,23 @@ inference_routing_results_df:
 # Change to pandas.CSVDataset for production persistence
 inference_predictions_df:
   type: MemoryDataset
+
+# ============================================================================
+# Hybrid cascade inference (Laya)
+# ============================================================================
+
+cascade_laya_chooser:
+  type: MemoryDataset
+  copy_mode: assign
+
+cascade_path_a_df:
+  type: MemoryDataset
+
+cascade_path_b_df:
+  type: MemoryDataset
+
+cascade_arbitrated_df:
+  type: MemoryDataset
+
+cascade_predictions_df:
+  type: MemoryDataset

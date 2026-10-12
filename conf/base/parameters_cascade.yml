@@ -1,0 +1,18 @@
+# Hybrid cascade inference (Laya) — see docs/CASCADE_INFERENCE_README.md
+cascade:
+  checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
+  max_len: 1024
+  device: null            # auto
+  top_k: 20               # Path B candidate count
+  max_options: 25         # wide-node guard for Path A
+  max_depth: 10           # safety cap
+  option_text: "label_definition"   # label | label_definition
+  definition_max_chars: 200
+  instructions:
+    topdown: "Select the category that best describes the activity or occupation in the text."
+    bottomup: "Select the category that best describes the activity or occupation in the text."
+    arbiter: "Which of these two categories best describes the activity or occupation in the text?"
+
+cascade_eval:
+  sample_size: 500        # null = all
+  seed: 42

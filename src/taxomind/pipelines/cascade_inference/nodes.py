@@ -366,3 +366,17 @@ def format_cascade_predictions(
     df["agreed"] = df["winner"] == "agree"
     out = df[CORE_COLUMNS + CASCADE_COLUMNS]
     return out.astype(object).where(out.notna(), None)
+
+
+# ============================================================================
+# Model loading
+# ============================================================================
+
+
+def load_laya_model(
+    checkpoint: str,
+    max_len: int,
+    device: Optional[str] = None,
+) -> LayaChooser:
+    """Load the Laya checkpoint once per run."""
+    return LayaChooser.from_checkpoint(checkpoint, max_len=max_len, device=device)
