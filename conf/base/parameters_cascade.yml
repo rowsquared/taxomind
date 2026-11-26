@@ -1,12 +1,59 @@
-# Hybrid cascade inference (Laya) — see docs/CASCADE_INFERENCE_README.md
+# Hybrid cascade inference — see docs/CASCADE_INFERENCE_README.md
 cascade:
-  checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
-  max_len: 1024
-  device: null            # auto
-  # Token budget for the whole option block (checkpoint default 256 when null). With many
-  # options Laya cuts each one to (head_max_len-16)/n tokens, so definitions get dropped;
-  # head tokens count against max_len, leaving max_len - head_max_len for the query text.
-  head_max_len: null
+  # Which backend makes each decision. Values are names from `backends` below.
+  # Override per run, e.g. --params="cascade.steps.arbiter=llm"
+  steps:
+    topdown: laya    # Path A: one choice per taxonomy level
+    bottomup: laya   # Path B: one flat choice among the top_k retrieved leaves
+    arbiter: laya    # binary choice when A and B disagree
+
+  # Named backends. Only the ones referenced in `steps` are loaded.
+  backends:
+    # Local Laya decision model (in-process).
+    laya:
+      type: laya
+      checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
+      max_len: 1024
+      device: null                 # auto
+      # Token budget for the whole option block (checkpoint default 256 when null). With many
+      # options Laya cuts each one to (head_max_len-16)/n tokens, so definitions get dropped;
+      # head tokens count against max_len, leaving max_len - head_max_len for the query text.
+      head_max_len: null
+
+    # Remote prompted LLM through any OpenAI-compatible API.
+    llm:
+      type: llm
+      provider: openai                     # openai (OpenAI-compatible API) | ollama (native API)
+      model: "gpt-4.1-mini"
+      base_url: "https://api.openai.com/v1"
+      api_key_env: OPENAI_API_KEY          # env var holding the key; null for servers without auth
+      temperature: 0                       # null to omit (some reasoning models reject it)
+      max_tokens: 16                       # null to omit; raise for reasoning models
+      logprobs: true                       # option probabilities from token log-probs when available
+      top_logprobs: 20
+      timeout: 60
+      max_retries: 3
+      retry_backoff: 2.0
+      concurrency: 8                       # parallel requests across queries
+      extra_body: {}                       # passed through verbatim (e.g. reasoning_effort)
+
+    # Local LLM served by Ollama (http://localhost:11434).
+    ollama:
+      type: llm
+      provider: ollama
+      model: "qwen2.5:7b-instruct"
+      base_url: "http://localhost:11434"
+      api_key_env: null
+      temperature: 0
+      max_tokens: 16
+      logprobs: true                       # needs Ollama >= 0.12; ignored by older servers
+      top_logprobs: 20
+      timeout: 120
+      max_retries: 2
+      retry_backoff: 2.0
+      concurrency: 2
+      extra_body: {}
+
   top_k: 20               # Path B candidate count
   max_options: 25         # wide-node guard for Path A
   max_depth: 10           # safety cap
@@ -16,6 +63,9 @@ cascade:
     topdown: "Select the category that best describes the activity or occupation in the text."
     bottomup: "Select the category that best describes the activity or occupation in the text."
     arbiter: "Which of these two categories best describes the activity or occupation in the text?"
+
+# Benchmark run name: results go to data/08_reporting/cascade_eval/<cascade_run>/
+cascade_run: default
 
 cascade_eval:
   sample_size: 500        # null = all

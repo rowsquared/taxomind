@@ -75,8 +75,10 @@ def _fixture_frames():
                 [{"code": "Y11", "sim": 0.9}],
                 [{"code": "X11", "sim": 0.9}],
             ],
-            "laya_calls": [4, 4, 3, 4],
+            "model_calls": [4, 4, 3, 4],
             "latency_ms": [40.0, 40.0, 30.0, 40.0],
+            "tokens": [400, 400, 300, 400],
+            "error": [None, None, "arbiter: HTTP 500", None],
         }
     )
     return gold, current, cascade
@@ -113,7 +115,7 @@ def test_metrics_cascade_diagnostics():
     assert c["path_b_recall_at_k"] == 1.0
     assert c["path_a_first_error_level"] == {"none": 2, "3": 1}
     assert c["winner_share"] == {"A": pytest.approx(2 / 3), "agree": pytest.approx(1 / 3)}
-    assert c["laya_calls_per_query_mean"] == pytest.approx(11 / 3)
+    assert c["model_calls_per_query_mean"] == pytest.approx(11 / 3)
     assert c["latency_ms_per_call_mean"] == pytest.approx(110 / 11)
     json.dumps(metrics)  # must be JSON-serialisable
 
@@ -125,4 +127,23 @@ def test_metrics_empty_denominators_are_none():
     metrics, _ = nodes.compute_cascade_metrics(gold, current, cascade.iloc[[0]], TAXONOMY)
     assert metrics["systems"]["cascade"]["accuracy_at_gold_level"] is None
     assert metrics["cascade"]["agreement_rate"] is None
+    json.dumps(metrics)
+
+
+def test_metrics_report_cost_errors_and_backends():
+    params = {
+        "steps": {"topdown": "laya", "bottomup": "laya", "arbiter": "llm"},
+        "backends": {
+            "laya": {"type": "laya", "checkpoint": "multilingual"},
+            "llm": {"type": "llm", "model": "gpt-x", "api_key_env": "OPENAI_API_KEY"},
+        },
+    }
+    metrics, _ = nodes.compute_cascade_metrics(*_fixture_frames(), TAXONOMY, params, "mixed")
+    assert metrics["run"] == "mixed"
+    assert metrics["backends"]["arbiter"]["model"] == "gpt-x"
+    assert metrics["backends"]["topdown"]["backend"] == "laya"
+    c = metrics["cascade"]
+    assert c["tokens_per_query_mean"] == pytest.approx(1100 / 3)
+    assert c["tokens_total"] == 1100
+    assert c["error_rate"] == pytest.approx(1 / 3)
     json.dumps(metrics)

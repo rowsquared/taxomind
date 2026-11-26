@@ -27,6 +27,7 @@ class ChoiceResult:
     latency_ms: float = 0.0
     error: Optional[str] = None
     model_called: bool = False
+    tokens: int = 0
 
 
 def _is_blank(text: Any) -> bool:
@@ -52,9 +53,20 @@ class LayaChooser:
         # Token budget for the whole option block; None = checkpoint default.
         self.head_max_len = None if head_max_len is None else int(head_max_len)
         self._chars_per_token = chars_per_token
+        self.checkpoint: Optional[str] = None
+        # Laya runs in-process; calls are made one at a time.
+        self.max_concurrency = 1
         self.calls = 0
         self.over_length = 0
         self.options_collapsed = 0
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "type": "laya",
+            "checkpoint": self.checkpoint,
+            "max_len": self.max_len,
+            "head_max_len": self.head_max_len,
+        }
 
     @classmethod
     def from_checkpoint(
@@ -78,7 +90,9 @@ class LayaChooser:
             f"Loaded Laya checkpoint {checkpoint} (max_len={max_len}, "
             f"head_max_len={head_max_len or agent.cfg.get('head_max_len')})"
         )
-        return cls(agent, max_len=max_len, head_max_len=head_max_len)
+        chooser = cls(agent, max_len=max_len, head_max_len=head_max_len)
+        chooser.checkpoint = checkpoint
+        return chooser
 
     def _estimate_over_length(self, text: str, options: Dict[str, str], instructions: str) -> bool:
         approx_tokens = (

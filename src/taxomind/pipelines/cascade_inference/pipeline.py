@@ -1,5 +1,5 @@
 """
-Hybrid cascade inference pipeline (Laya).
+Hybrid cascade inference pipeline (local Laya and/or prompted LLM backends).
 
 Reuses the setup nodes of ``inference_batch`` under the same dataset names,
 so composing both engines (see ``cascade_evaluation``) runs setup once.
@@ -7,6 +7,10 @@ so composing both engines (see ``cascade_evaluation``) runs setup once.
 Usage:
     kedro run --pipeline=cascade_inference \
         --params="inference_query_input='I repair cars'"
+
+    # use the LLM backend for the arbiter only
+    kedro run --pipeline=cascade_inference \
+        --params="inference_query_input='I repair cars',cascade.steps.arbiter=llm"
 """
 
 from kedro.pipeline import Pipeline, node, pipeline
@@ -16,9 +20,9 @@ from taxomind.pipelines.inference import pipeline as inference_pipeline
 from .nodes import (
     arbitrate,
     format_cascade_predictions,
-    load_laya_model,
-    retrieve_and_choose_laya,
-    route_topdown_laya,
+    load_choosers,
+    retrieve_and_choose,
+    route_topdown,
 )
 
 SHARED_SETUP_NODE_NAMES = [
@@ -30,14 +34,22 @@ SHARED_SETUP_NODE_NAMES = [
 ]
 QUERY_LOADER_NODE_NAME = "load_queries_batch"
 
-_PATH_INPUTS = [
-    "inference_queries_embedded_df",
-    "inference_taxonomy_df",
-    "inference_taxonomy_graph",
-    "inference_retrieval_index",
-    "cascade_laya_chooser",
-    "params:cascade",
+CHOOSER_DATASETS = [
+    "cascade_chooser_topdown",
+    "cascade_chooser_bottomup",
+    "cascade_chooser_arbiter",
 ]
+
+
+def _path_inputs(chooser: str) -> list:
+    return [
+        "inference_queries_embedded_df",
+        "inference_taxonomy_df",
+        "inference_taxonomy_graph",
+        "inference_retrieval_index",
+        chooser,
+        "params:cascade",
+    ]
 
 
 def create_core_pipeline(**kwargs) -> Pipeline:
@@ -45,27 +57,22 @@ def create_core_pipeline(**kwargs) -> Pipeline:
     return pipeline(
         [
             node(
-                func=load_laya_model,
-                inputs=[
-                    "params:cascade.checkpoint",
-                    "params:cascade.max_len",
-                    "params:cascade.device",
-                    "params:cascade.head_max_len",
-                ],
-                outputs="cascade_laya_chooser",
-                name="load_laya_model",
+                func=load_choosers,
+                inputs="params:cascade",
+                outputs=CHOOSER_DATASETS,
+                name="load_choosers",
             ),
             node(
-                func=route_topdown_laya,
-                inputs=_PATH_INPUTS,
+                func=route_topdown,
+                inputs=_path_inputs("cascade_chooser_topdown"),
                 outputs="cascade_path_a_df",
-                name="route_topdown_laya",
+                name="route_topdown",
             ),
             node(
-                func=retrieve_and_choose_laya,
-                inputs=_PATH_INPUTS,
+                func=retrieve_and_choose,
+                inputs=_path_inputs("cascade_chooser_bottomup"),
                 outputs="cascade_path_b_df",
-                name="retrieve_and_choose_laya",
+                name="retrieve_and_choose",
             ),
             node(
                 func=arbitrate,
@@ -74,7 +81,7 @@ def create_core_pipeline(**kwargs) -> Pipeline:
                     "cascade_path_b_df",
                     "inference_queries_df",
                     "inference_taxonomy_df",
-                    "cascade_laya_chooser",
+                    "cascade_chooser_arbiter",
                     "params:cascade",
                 ],
                 outputs="cascade_arbitrated_df",

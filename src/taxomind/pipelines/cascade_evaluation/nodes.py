@@ -1,7 +1,7 @@
 """
 Cascade evaluation nodes.
 
-Scores the current ``inference_batch`` engine and the Laya cascade (Path A,
+Scores the current ``inference_batch`` engine and the hybrid cascade (Path A,
 Path B, final) against gold codes. Correctness is judged at the gold code's
 own level via ancestors, so it works for any taxonomy depth and for gold
 codes that are not leaves.
@@ -12,6 +12,8 @@ import logging
 
 import numpy as np
 import pandas as pd
+
+from taxomind.utils.choosers import describe_steps
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +114,8 @@ def compute_cascade_metrics(
     inference_predictions_df: pd.DataFrame,
     cascade_predictions_df: pd.DataFrame,
     taxonomy_df: pd.DataFrame,
+    cascade_params: Optional[Dict[str, Any]] = None,
+    run_name: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], pd.DataFrame]:
     """Accuracy per system and level, plus cascade agreement/arbiter diagnostics."""
     anc = _ancestors(taxonomy_df)
@@ -181,9 +185,14 @@ def compute_cascade_metrics(
         ).value_counts().to_dict()
         if n else {}
     )
-    total_calls = float(pd.to_numeric(known["laya_calls"], errors="coerce").fillna(0).sum()) if n else 0.0
+    total_calls = float(pd.to_numeric(known["model_calls"], errors="coerce").fillna(0).sum()) if n else 0.0
     total_latency = float(pd.to_numeric(known["latency_ms"], errors="coerce").fillna(0).sum()) if n else 0.0
     latencies = pd.to_numeric(known["latency_ms"], errors="coerce").dropna()
+    total_tokens = (
+        float(pd.to_numeric(known["tokens"], errors="coerce").fillna(0).sum())
+        if n and "tokens" in known.columns else 0.0
+    )
+    errored = int(known["error"].notna().sum()) if n and "error" in known.columns else 0
 
     cascade = {
         "agreement_rate": _ratio(len(agree), n),
@@ -198,13 +207,18 @@ def compute_cascade_metrics(
         },
         "path_b_recall_at_k": _ratio(known.apply(_recall, axis=1).sum() if n else 0, n),
         "path_a_first_error_level": {str(k): int(v) for k, v in first_errors.items()},
-        "laya_calls_per_query_mean": _ratio(total_calls, n),
+        "model_calls_per_query_mean": _ratio(total_calls, n),
         "latency_ms_per_call_mean": _ratio(total_latency, total_calls),
         "latency_ms_per_query_p50": float(np.percentile(latencies, 50)) if len(latencies) else None,
         "latency_ms_per_query_p95": float(np.percentile(latencies, 95)) if len(latencies) else None,
+        "tokens_per_query_mean": _ratio(total_tokens, n),
+        "tokens_total": int(total_tokens),
+        "error_rate": _ratio(errored, n),
     }
 
     metrics = {
+        "run": run_name,
+        "backends": describe_steps(cascade_params) if cascade_params else None,
         "n_queries": n,
         "gold_unknown": int((~df["gold_known"].astype(bool)).sum()),
         "systems": systems,

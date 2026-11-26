@@ -1,21 +1,25 @@
 """
-Hybrid cascade inference nodes (Laya).
+Hybrid cascade inference nodes.
 
-Path A walks the taxonomy top-down with one Laya choice per level.
-Path B retrieves top-K leaves by embedding similarity and lets Laya pick one.
-A Laya arbiter resolves disagreements. All logic is taxonomy-agnostic:
-structure comes from ``parentCode`` / ``isLeaf``, never from code formats.
+Path A walks the taxonomy top-down with one model choice per level.
+Path B retrieves top-K leaves by embedding similarity and lets the model pick one.
+An arbiter choice resolves disagreements. Each step's model is a configurable
+backend (local Laya or a prompted LLM, see ``taxomind.utils.choosers``).
+All logic is taxonomy-agnostic: structure comes from ``parentCode`` /
+``isLeaf``, never from code formats.
 
 Spec: docs/superpowers/specs/2026-10-12-hybrid-cascade-laya-design.md
 """
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import logging
 
 import numpy as np
 import pandas as pd
 
-from taxomind.utils.laya_utils import LayaChooser
+from taxomind.utils.choosers import Chooser, load_step_choosers
+from taxomind.utils.laya_utils import ChoiceResult
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +42,7 @@ def build_option_texts(
     option_text: str = "label_definition",
     definition_max_chars: int = 200,
 ) -> Dict[str, str]:
-    """Map each code to the description shown to Laya as a choice option."""
+    """Map each code to the description shown to the model as a choice option."""
     has_definition = "definition" in taxonomy_df.columns
     texts: Dict[str, str] = {}
     for _, row in taxonomy_df.iterrows():
@@ -84,7 +88,27 @@ def top_by_similarity(
     return [(codes[i], float(sims[i])) for i in order]
 
 
-def _log_over_length(chooser: LayaChooser, before: int, step: str, collapsed_before: int = 0) -> None:
+def _conf(result: ChoiceResult) -> Optional[float]:
+    """Probability of the chosen option; None when the backend gave none."""
+    if not result.code or result.code not in result.probs:
+        return None
+    return float(result.probs[result.code])
+
+
+def _map_queries(
+    func: Callable[[pd.Series], Dict[str, Any]],
+    queries_df: pd.DataFrame,
+    workers: int,
+) -> List[Dict[str, Any]]:
+    """Apply ``func`` to each query row, in parallel when the backend allows it."""
+    rows = [row for _, row in queries_df.iterrows()]
+    if workers <= 1 or len(rows) <= 1:
+        return [func(row) for row in rows]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(func, rows))
+
+
+def _log_over_length(chooser: Chooser, before: int, step: str, collapsed_before: int = 0) -> None:
     added = chooser.over_length - before
     if added > 0:
         logger.warning(
@@ -100,19 +124,19 @@ def _log_over_length(chooser: LayaChooser, before: int, step: str, collapsed_bef
 
 
 # ============================================================================
-# Path A: Laya top-down
+# Path A: top-down
 # ============================================================================
 
 
-def route_topdown_laya(
+def route_topdown(
     queries_embedded_df: pd.DataFrame,
     taxonomy_df: pd.DataFrame,
     taxonomy_graph: Dict[str, List[str]],
     retrieval_index: Dict[str, Any],
-    chooser: LayaChooser,
+    chooser: Chooser,
     cascade_params: Dict[str, Any],
 ) -> pd.DataFrame:
-    """Descend from the root with one Laya choice per level until a leaf."""
+    """Descend from the root with one model choice per level until a leaf."""
     option_texts = build_option_texts(
         taxonomy_df,
         cascade_params["option_text"],
@@ -126,11 +150,11 @@ def route_topdown_laya(
     over_before = chooser.over_length
     collapsed_before = chooser.options_collapsed
 
-    rows = []
-    for _, query in queries_embedded_df.iterrows():
+    def _route(query: pd.Series) -> Dict[str, Any]:
         current = ROOT
         path: List[Dict[str, Any]] = []
         calls = 0
+        tokens = 0
         latency = 0.0
         error: Optional[str] = None
 
@@ -152,6 +176,7 @@ def route_topdown_laya(
                 instructions,
             )
             calls += int(result.model_called)
+            tokens += result.tokens
             latency += result.latency_ms
             if result.error:
                 error = result.error
@@ -160,7 +185,7 @@ def route_topdown_laya(
                 {
                     "level": int(level_of[result.code]),
                     "code": result.code,
-                    "prob": float(result.probs.get(result.code, 1.0)),
+                    "prob": _conf(result),
                     "narrowed": narrowed,
                     "auto": not result.model_called,
                 }
@@ -171,37 +196,37 @@ def route_topdown_laya(
 
         # Confidence of the last real decision: auto-selected single children are 1.0
         decided = [step for step in path if not step["auto"]]
-        rows.append(
-            {
-                "query_id": query["query_id"],
-                "code_a": None if current == ROOT else current,
-                "conf_a": decided[-1]["prob"] if decided else (1.0 if path else None),
-                "path_a": path,
-                "laya_calls_a": calls,
-                "latency_ms_a": latency,
-                "path_a_error": error,
-            }
-        )
+        return {
+            "query_id": query["query_id"],
+            "code_a": None if current == ROOT else current,
+            "conf_a": decided[-1]["prob"] if decided else (1.0 if path else None),
+            "path_a": path,
+            "model_calls_a": calls,
+            "tokens_a": tokens,
+            "latency_ms_a": latency,
+            "path_a_error": error,
+        }
 
+    rows = _map_queries(_route, queries_embedded_df, chooser.max_concurrency)
     _log_over_length(chooser, over_before, "Path A", collapsed_before)
     logger.info(f"Path A routed {len(rows)} queries")
     return pd.DataFrame(rows)
 
 
 # ============================================================================
-# Path B: retrieval -> Laya
+# Path B: retrieval -> flat choice
 # ============================================================================
 
 
-def retrieve_and_choose_laya(
+def retrieve_and_choose(
     queries_embedded_df: pd.DataFrame,
     taxonomy_df: pd.DataFrame,
     taxonomy_graph: Dict[str, List[str]],
     retrieval_index: Dict[str, Any],
-    chooser: LayaChooser,
+    chooser: Chooser,
     cascade_params: Dict[str, Any],
 ) -> pd.DataFrame:
-    """Retrieve top-K leaves by label similarity, then one flat Laya choice."""
+    """Retrieve top-K leaves by label similarity, then one flat model choice."""
     option_texts = build_option_texts(
         taxonomy_df,
         cascade_params["option_text"],
@@ -216,28 +241,25 @@ def retrieve_and_choose_laya(
     over_before = chooser.over_length
     collapsed_before = chooser.options_collapsed
 
-    rows = []
-    for _, query in queries_embedded_df.iterrows():
+    def _choose(query: pd.Series) -> Dict[str, Any]:
         candidates = top_by_similarity(query["embedding"], leaves, retrieval_index, top_k)
         result = chooser.choose(
             query["text"],
             {code: option_texts[code] for code, _ in candidates},
             instructions,
         )
-        rows.append(
-            {
-                "query_id": query["query_id"],
-                "code_b": result.code,
-                "conf_b": (
-                    float(result.probs.get(result.code, 1.0)) if result.code else None
-                ),
-                "candidates_b": [{"code": c, "sim": s} for c, s in candidates],
-                "laya_calls_b": int(result.model_called),
-                "latency_ms_b": result.latency_ms,
-                "path_b_error": result.error,
-            }
-        )
+        return {
+            "query_id": query["query_id"],
+            "code_b": result.code,
+            "conf_b": _conf(result),
+            "candidates_b": [{"code": c, "sim": s} for c, s in candidates],
+            "model_calls_b": int(result.model_called),
+            "tokens_b": result.tokens,
+            "latency_ms_b": result.latency_ms,
+            "path_b_error": result.error,
+        }
 
+    rows = _map_queries(_choose, queries_embedded_df, chooser.max_concurrency)
     _log_over_length(chooser, over_before, "Path B", collapsed_before)
     logger.info(f"Path B classified {len(rows)} queries (top_k={top_k})")
     return pd.DataFrame(rows)
@@ -248,13 +270,14 @@ def retrieve_and_choose_laya(
 # ============================================================================
 
 
-def _decide(row: pd.Series, chooser: LayaChooser, option_texts: Dict[str, str], instructions: str) -> Dict[str, Any]:
+def _decide(row: pd.Series, chooser: Chooser, option_texts: Dict[str, str], instructions: str) -> Dict[str, Any]:
     code_a, code_b = row["code_a"], row["code_b"]
     conf_a = row["conf_a"] if code_a else None
     conf_b = row["conf_b"] if code_b else None
 
     if code_a and code_b and code_a == code_b:
-        return {"final_code": code_a, "final_conf": max(conf_a, conf_b), "winner": "agree",
+        known = [c for c in (conf_a, conf_b) if c is not None]
+        return {"final_code": code_a, "final_conf": max(known) if known else None, "winner": "agree",
                 "stopping_reason": "agree", "arbiter_used": False}
     if code_a and code_b:
         result = chooser.choose(
@@ -268,13 +291,15 @@ def _decide(row: pd.Series, chooser: LayaChooser, option_texts: Dict[str, str], 
                     "final_conf": conf_a if pick_a else conf_b,
                     "winner": "fallback_conf", "stopping_reason": "fallback_conf",
                     "arbiter_used": True, "arbiter_error": result.error,
-                    "arbiter_calls": int(result.model_called), "arbiter_latency": result.latency_ms}
+                    "arbiter_calls": int(result.model_called), "arbiter_tokens": result.tokens,
+                    "arbiter_latency": result.latency_ms}
         return {"final_code": result.code,
-                "final_conf": float(result.probs.get(result.code, 1.0)),
+                "final_conf": _conf(result),
                 "winner": "A" if result.code == code_a else "B",
                 "stopping_reason": "arbiter", "arbiter_used": True,
                 "arbiter_probs": result.probs,
-                "arbiter_calls": int(result.model_called), "arbiter_latency": result.latency_ms}
+                "arbiter_calls": int(result.model_called), "arbiter_tokens": result.tokens,
+                "arbiter_latency": result.latency_ms}
     if code_a:
         return {"final_code": code_a, "final_conf": conf_a, "winner": "A_only",
                 "stopping_reason": "single_path", "arbiter_used": False}
@@ -282,7 +307,7 @@ def _decide(row: pd.Series, chooser: LayaChooser, option_texts: Dict[str, str], 
         return {"final_code": code_b, "final_conf": conf_b, "winner": "B_only",
                 "stopping_reason": "single_path", "arbiter_used": False}
     return {"final_code": None, "final_conf": None, "winner": "none",
-            "stopping_reason": "laya_error", "arbiter_used": False}
+            "stopping_reason": "model_error", "arbiter_used": False}
 
 
 def arbitrate(
@@ -290,10 +315,10 @@ def arbitrate(
     path_b_df: pd.DataFrame,
     queries_df: pd.DataFrame,
     taxonomy_df: pd.DataFrame,
-    chooser: LayaChooser,
+    chooser: Chooser,
     cascade_params: Dict[str, Any],
 ) -> pd.DataFrame:
-    """Accept agreeing paths; otherwise a binary Laya choice between A and B."""
+    """Accept agreeing paths; otherwise a binary model choice between A and B."""
     option_texts = build_option_texts(
         taxonomy_df,
         cascade_params["option_text"],
@@ -307,8 +332,7 @@ def arbitrate(
     )
     merged = merged.astype(object).where(merged.notna(), None)
 
-    rows = []
-    for _, row in merged.iterrows():
+    def _arbitrate_row(row: pd.Series) -> Dict[str, Any]:
         decision = _decide(row, chooser, option_texts, instructions)
         errors = []
         if row["path_a_error"]:
@@ -326,18 +350,21 @@ def arbitrate(
                 "stopping_reason": decision["stopping_reason"],
                 "arbiter_used": decision["arbiter_used"],
                 "arbiter_probs": decision.get("arbiter_probs"),
-                "laya_calls": int(row["laya_calls_a"] or 0)
-                + int(row["laya_calls_b"] or 0)
+                "model_calls": int(row["model_calls_a"] or 0)
+                + int(row["model_calls_b"] or 0)
                 + decision.get("arbiter_calls", 0),
+                "tokens": int(row.get("tokens_a") or 0)
+                + int(row.get("tokens_b") or 0)
+                + decision.get("arbiter_tokens", 0),
                 "latency_ms": float(row["latency_ms_a"] or 0.0)
                 + float(row["latency_ms_b"] or 0.0)
                 + decision.get("arbiter_latency", 0.0),
                 "error": "; ".join(errors) if errors else None,
             }
         )
-        rows.append(out)
+        return out
 
-    result = pd.DataFrame(rows)
+    result = pd.DataFrame(_map_queries(_arbitrate_row, merged, chooser.max_concurrency))
     logger.info(
         f"Arbitration: {result['winner'].value_counts().to_dict()}"
     )
@@ -354,7 +381,7 @@ CORE_COLUMNS = [
 ]
 CASCADE_COLUMNS = [
     "code_a", "conf_a", "code_b", "conf_b", "agreed", "arbiter_used",
-    "winner", "arbiter_probs", "candidates_b", "laya_calls", "latency_ms", "error",
+    "winner", "arbiter_probs", "candidates_b", "model_calls", "tokens", "latency_ms", "error",
 ]
 
 
@@ -384,13 +411,6 @@ def format_cascade_predictions(
 # ============================================================================
 
 
-def load_laya_model(
-    checkpoint: str,
-    max_len: int,
-    device: Optional[str] = None,
-    head_max_len: Optional[int] = None,
-) -> LayaChooser:
-    """Load the Laya checkpoint once per run."""
-    return LayaChooser.from_checkpoint(
-        checkpoint, max_len=max_len, device=device, head_max_len=head_max_len
-    )
+def load_choosers(cascade_params: Dict[str, Any]) -> Tuple[Chooser, Chooser, Chooser]:
+    """Build the (topdown, bottomup, arbiter) backends once per run."""
+    return load_step_choosers(cascade_params)

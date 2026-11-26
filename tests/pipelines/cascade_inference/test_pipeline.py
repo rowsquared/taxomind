@@ -8,9 +8,9 @@ def _free_data_inputs(pipe):
 def test_core_pipeline_nodes_and_outputs():
     core = cascade_pipeline.create_core_pipeline()
     assert {n.name for n in core.nodes} == {
-        "load_laya_model",
-        "route_topdown_laya",
-        "retrieve_and_choose_laya",
+        "load_choosers",
+        "route_topdown",
+        "retrieve_and_choose",
         "arbitrate",
         "format_cascade_predictions",
     }
@@ -25,7 +25,15 @@ def test_full_pipeline_reuses_inference_setup_and_needs_only_taxonomy_index():
     assert _free_data_inputs(pipe) == {"taxonomy_index"}
     assert "params:inference_query_input" in pipe.inputs()
     assert "params:cascade" in pipe.inputs()
-    assert "params:cascade.head_max_len" in pipe.inputs()
+
+
+def test_each_step_gets_its_own_chooser_dataset():
+    core = cascade_pipeline.create_core_pipeline()
+    by_name = {n.name: n for n in core.nodes}
+    assert by_name["load_choosers"].outputs == cascade_pipeline.CHOOSER_DATASETS
+    assert "cascade_chooser_topdown" in by_name["route_topdown"].inputs
+    assert "cascade_chooser_bottomup" in by_name["retrieve_and_choose"].inputs
+    assert "cascade_chooser_arbiter" in by_name["arbitrate"].inputs
 
 
 def test_registry_exposes_cascade_inference():

@@ -561,10 +561,19 @@ inference_predictions_df:
   type: MemoryDataset
 
 # ============================================================================
-# Hybrid cascade inference (Laya)
+# Hybrid cascade inference (Laya / LLM backends)
 # ============================================================================
 
-cascade_laya_chooser:
+# Model backends are shared objects: never copy them between nodes.
+cascade_chooser_topdown:
+  type: MemoryDataset
+  copy_mode: assign
+
+cascade_chooser_bottomup:
+  type: MemoryDataset
+  copy_mode: assign
+
+cascade_chooser_arbiter:
   type: MemoryDataset
   copy_mode: assign
 
@@ -583,12 +592,13 @@ cascade_predictions_df:
 cascade_eval_gold:
   type: MemoryDataset
 
+# One folder per benchmark run: --params="cascade_run=<name>" (default: "default")
 cascade_eval_metrics:
   type: json.JSONDataset
-  filepath: data/08_reporting/cascade_eval_metrics.json
+  filepath: data/08_reporting/cascade_eval/${runtime_params:cascade_run,default}/metrics.json
 
 cascade_eval_comparison:
   type: pandas.CSVDataset
-  filepath: data/08_reporting/cascade_eval_comparison.csv
+  filepath: data/08_reporting/cascade_eval/${runtime_params:cascade_run,default}/comparison.csv
   save_args:
     index: false

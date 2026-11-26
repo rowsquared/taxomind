@@ -48,7 +48,7 @@ def test_top_by_similarity_ranks_identical_vector_first(taxonomy_df, retrieval_i
 def _run_a(queries, taxonomy_df, taxonomy_graph, retrieval_index, params, agent=None):
     agent = agent or FakeAgent()
     chooser = LayaChooser(agent)
-    out = nodes.route_topdown_laya(
+    out = nodes.route_topdown(
         queries, taxonomy_df, taxonomy_graph, retrieval_index, chooser, params
     )
     return out, agent
@@ -61,7 +61,7 @@ def test_path_a_reaches_leaf_at_depth_two(make_queries, taxonomy_df, taxonomy_gr
     assert [s["code"] for s in row["path_a"]] == ["A", "A1"]
     assert [s["level"] for s in row["path_a"]] == [1, 2]
     assert row["conf_a"] == 0.9
-    assert row["laya_calls_a"] == 2
+    assert row["model_calls_a"] == 2
     assert row["path_a_error"] is None
     assert agent.calls[0]["instructions"] == "TD"
 
@@ -88,7 +88,7 @@ def test_path_a_single_child_skips_model(make_queries, taxonomy_df, taxonomy_gra
     out, agent = _run_a(make_queries(["B B2"]), taxonomy_df, taxonomy_graph, retrieval_index, cascade_params)
     row = out.iloc[0]
     assert row["code_a"] == "B2_0"
-    assert row["laya_calls_a"] == 2            # root + B's children; B2 -> B2_0 auto
+    assert row["model_calls_a"] == 2            # root + B's children; B2 -> B2_0 auto
     assert len(agent.calls) == 2
     assert row["path_a"][-1] == {"level": 3, "code": "B2_0", "prob": 1.0, "narrowed": False, "auto": True}
 
@@ -129,7 +129,7 @@ def test_path_a_respects_max_depth(make_queries, taxonomy_df, taxonomy_graph, re
 def _run_b(queries, taxonomy_df, taxonomy_graph, retrieval_index, params, agent=None):
     agent = agent or FakeAgent()
     chooser = LayaChooser(agent)
-    out = nodes.retrieve_and_choose_laya(
+    out = nodes.retrieve_and_choose(
         queries, taxonomy_df, taxonomy_graph, retrieval_index, chooser, params
     )
     return out, agent
@@ -148,7 +148,7 @@ def test_path_b_candidates_are_top_k_leaves(make_queries, taxonomy_df, taxonomy_
     assert sims == sorted(sims, reverse=True)
     assert row["code_b"] == "B1_07"
     assert row["conf_b"] == 0.9
-    assert row["laya_calls_b"] == 1
+    assert row["model_calls_b"] == 1
     assert agent.calls[0]["instructions"] == "BU"
 
 
@@ -169,12 +169,12 @@ def _frames(code_a, code_b, conf_a=0.6, conf_b=0.7, text="pick A2 please"):
     a = pd.DataFrame([{
         "query_id": 0, "code_a": code_a, "conf_a": conf_a if code_a else None,
         "path_a": [{"level": 1, "code": "A", "prob": 0.9, "narrowed": False}] if code_a else [],
-        "laya_calls_a": 2, "latency_ms_a": 2.0,
+        "model_calls_a": 2, "latency_ms_a": 2.0,
         "path_a_error": None if code_a else "RuntimeError: boom",
     }])
     b = pd.DataFrame([{
         "query_id": 0, "code_b": code_b, "conf_b": conf_b if code_b else None,
-        "candidates_b": [{"code": "A1", "sim": 0.9}], "laya_calls_b": 1, "latency_ms_b": 1.0,
+        "candidates_b": [{"code": "A1", "sim": 0.9}], "model_calls_b": 1, "latency_ms_b": 1.0,
         "path_b_error": None if code_b else "RuntimeError: boom",
     }])
     q = pd.DataFrame([{"query_id": 0, "text": text}])
@@ -192,7 +192,7 @@ def test_arbitrate_agree_skips_model(taxonomy_df, cascade_params):
     assert (row["final_code"], row["winner"], row["arbiter_used"]) == ("A1", "agree", False)
     assert row["final_conf"] == 0.7
     assert row["stopping_reason"] == "agree"
-    assert row["laya_calls"] == 3
+    assert row["model_calls"] == 3
     assert agent.calls == []
 
 
@@ -204,7 +204,7 @@ def test_arbitrate_disagree_calls_binary_arbiter(taxonomy_df, cascade_params):
     assert row["final_conf"] == 0.9
     assert set(row["arbiter_probs"]) == {"A1", "A2"}
     assert row["stopping_reason"] == "arbiter"
-    assert row["laya_calls"] == 4
+    assert row["model_calls"] == 4
 
 
 def test_arbitrate_only_one_path(taxonomy_df, cascade_params):
@@ -224,7 +224,7 @@ def test_arbitrate_arbiter_failure_falls_back_to_confidence(taxonomy_df, cascade
 def test_arbitrate_both_null(taxonomy_df, cascade_params):
     row, _ = _arb(*_frames(None, None), taxonomy_df, cascade_params)
     assert row["final_code"] is None
-    assert (row["winner"], row["stopping_reason"]) == ("none", "laya_error")
+    assert (row["winner"], row["stopping_reason"]) == ("none", "model_error")
     assert "A: RuntimeError" in row["error"] and "B: RuntimeError" in row["error"]
 
 
@@ -245,3 +245,69 @@ def test_format_null_prediction(taxonomy_df, cascade_params):
     assert row["predicted_code"] is None
     assert row["predicted_label"] is None
     assert row["predicted_level"] is None
+
+
+# ---------------------------------------------------------------- backends
+
+
+class NoProbsChooser:
+    """LLM-like backend: picks the option key found in the text, reports no probabilities,
+    and allows concurrent calls."""
+
+    max_len = None
+    over_length = 0
+    options_collapsed = 0
+
+    def __init__(self, concurrency=4, tokens=10):
+        self.max_concurrency = concurrency
+        self.tokens = tokens
+        self.calls = 0
+
+    def choose(self, text, options, instructions):
+        from taxomind.utils.laya_utils import ChoiceResult
+
+        if len(options) == 1:
+            only = next(iter(options))
+            return ChoiceResult(code=only, probs={only: 1.0})
+        self.calls += 1
+        tokens = set(str(text).split())
+        pick = next((k for k in options if k in tokens), next(iter(options)))
+        return ChoiceResult(code=pick, model_called=True, tokens=self.tokens, latency_ms=1.0)
+
+    def describe(self):
+        return {"type": "fake"}
+
+
+def test_backend_without_probs_gives_unknown_confidence(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    queries = make_queries(["works on A A1", "B B2"], vector_codes=["A1", "B2_0"])
+    chooser = NoProbsChooser()
+    a = nodes.route_topdown(queries, taxonomy_df, taxonomy_graph, retrieval_index, chooser, cascade_params)
+    b = nodes.retrieve_and_choose(queries, taxonomy_df, taxonomy_graph, retrieval_index, chooser, cascade_params)
+
+    assert list(a["code_a"]) == ["A1", "B2_0"]
+    assert a.iloc[0]["conf_a"] is None
+    assert a.iloc[0]["tokens_a"] == 20                 # two real decisions
+    assert a.iloc[1]["path_a"][-1]["prob"] == 1.0      # auto-selected single child
+    assert b.iloc[0]["conf_b"] is None and b.iloc[0]["tokens_b"] == 10
+
+    out = nodes.arbitrate(a, b, queries[["query_id", "text"]], taxonomy_df, chooser, cascade_params)
+    agreed = out[out["winner"] == "agree"]
+    assert len(agreed) and agreed["final_conf"].isna().all()
+    assert (out["tokens"] >= 10).all()
+
+
+def test_concurrent_backend_keeps_query_order(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    texts = [("A A1" if i % 2 else "A A2") for i in range(25)]
+    queries = make_queries(texts)
+    out = nodes.route_topdown(
+        queries, taxonomy_df, taxonomy_graph, retrieval_index, NoProbsChooser(concurrency=8), cascade_params
+    )
+    assert list(out["query_id"]) == list(range(25))
+    assert list(out["code_a"]) == [("A1" if i % 2 else "A2") for i in range(25)]
+
+
+def test_load_choosers_delegates_to_step_config(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(nodes, "load_step_choosers", lambda params: seen.setdefault("p", params) and (1, 2, 3))
+    assert nodes.load_choosers({"steps": {}}) == (1, 2, 3)
+    assert seen["p"] == {"steps": {}}
