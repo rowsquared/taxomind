@@ -26,8 +26,9 @@ def test_build_eval_queries_filters_and_renumbers():
         }
     )
     queries, gold_df = nodes.build_eval_queries(gold, "T", {"sample_size": None, "seed": 1})
-    assert list(queries.columns) == ["query_id", "text"]
+    assert list(queries.columns) == ["query_id", "text", "prompt_text"]
     assert queries["text"].tolist() == ["a"]
+    assert queries["prompt_text"].tolist() == [""]
     assert gold_df.to_dict("records") == [{"query_id": 0, "target_code": "X11", "target_level": 3.0}]
 
 
@@ -131,14 +132,13 @@ def test_metrics_empty_denominators_are_none():
 
 
 def test_metrics_report_cost_errors_and_backends():
-    params = {
-        "steps": {"topdown": "laya", "bottomup": "laya", "arbiter": "llm"},
-        "backends": {
-            "laya": {"type": "laya", "checkpoint": "multilingual"},
-            "llm": {"type": "llm", "model": "gpt-x", "api_key_env": "OPENAI_API_KEY"},
-        },
+    params = {"steps": {"topdown": "laya", "bottomup": "laya", "arbiter": "llm"}}
+    backends = {
+        "laya": {"type": "laya", "checkpoint": "multilingual"},
+        "llm": {"type": "llm", "model": "gpt-x", "api_key_env": "OPENAI_API_KEY"},
     }
-    metrics, _ = nodes.compute_cascade_metrics(*_fixture_frames(), TAXONOMY, params, "mixed")
+    metrics, _ = nodes.compute_cascade_metrics(*_fixture_frames(), TAXONOMY, params, backends, "mixed")
+    assert metrics["strategy"] == "cascade"
     assert metrics["run"] == "mixed"
     assert metrics["backends"]["arbiter"]["model"] == "gpt-x"
     assert metrics["backends"]["topdown"]["backend"] == "laya"
@@ -147,3 +147,39 @@ def test_metrics_report_cost_errors_and_backends():
     assert c["tokens_total"] == 1100
     assert c["error_rate"] == pytest.approx(1 / 3)
     json.dumps(metrics)
+
+
+def test_build_eval_queries_labels_fields():
+    gold = pd.DataFrame(
+        {
+            "taxonomy_key": ["T", "T"],
+            "query_text": ["Teaching Education", "fix cars"],
+            "query_fields": [
+                {"field_job": "Teaching", "field_industry": "Education", "support_age": "40"},
+                {"field_job": "fix cars"},
+            ],
+            "target_code": ["X1", "X11"],
+            "target_level": [2, 3],
+        }
+    )
+    labels = {"field_job": "Job description", "field_industry": "Industry / workplace"}
+    queries, _ = nodes.build_eval_queries(gold, "T", {"sample_size": None, "query_fields": labels})
+    assert queries["prompt_text"].tolist() == [
+        "Job description: Teaching\nIndustry / workplace: Education",
+        "Job description: fix cars",
+    ]
+    queries, _ = nodes.build_eval_queries(gold, "T", {"sample_size": None})
+    assert queries["prompt_text"].tolist()[0] == "Job: Teaching\nIndustry: Education"
+
+
+def test_system_metrics_depth_diagnostics():
+    anc = nodes._ancestors(TAXONOMY)
+    known = nodes.add_gold_columns(
+        pd.DataFrame({"target_code": ["X1", "X1", "X11", "X11"], "pred": ["X1", "X11", "X1", None]}).astype(object),
+        anc,
+    )
+    m = nodes.system_metrics(known, "pred", anc, 3)
+    assert m["exact_match_rate"] == 0.25
+    assert m["accuracy_at_gold_level"] == 0.5          # deeper X11 under gold X1 counts
+    assert m["too_deep_rate"] == 0.25 and m["too_shallow_rate"] == 0.25
+    assert m["null_rate"] == 0.25

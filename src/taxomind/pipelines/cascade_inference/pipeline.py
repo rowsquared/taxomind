@@ -10,7 +10,7 @@ Usage:
 
     # use the LLM backend for the arbiter only
     kedro run --pipeline=cascade_inference \
-        --params="inference_query_input='I repair cars',cascade.steps.arbiter=llm"
+        --params="inference_query_input='I repair cars',cascade.steps.arbiter=haiku"
 """
 
 from kedro.pipeline import Pipeline, node, pipeline
@@ -20,6 +20,7 @@ from taxomind.pipelines.inference import pipeline as inference_pipeline
 from .nodes import (
     arbitrate,
     format_cascade_predictions,
+    build_cascade_settings,
     load_choosers,
     retrieve_and_choose,
     route_topdown,
@@ -48,7 +49,7 @@ def _path_inputs(chooser: str) -> list:
         "inference_taxonomy_graph",
         "inference_retrieval_index",
         chooser,
-        "params:cascade",
+        "cascade_settings",
     ]
 
 
@@ -57,8 +58,14 @@ def create_core_pipeline(**kwargs) -> Pipeline:
     return pipeline(
         [
             node(
+                func=build_cascade_settings,
+                inputs=["params:cascade", "params:taxonomy_key", "params:taxonomy_profiles"],
+                outputs="cascade_settings",
+                name="build_cascade_settings",
+            ),
+            node(
                 func=load_choosers,
-                inputs="params:cascade",
+                inputs=["params:cascade", "params:choice_backends"],
                 outputs=CHOOSER_DATASETS,
                 name="load_choosers",
             ),
@@ -82,7 +89,7 @@ def create_core_pipeline(**kwargs) -> Pipeline:
                     "inference_queries_df",
                     "inference_taxonomy_df",
                     "cascade_chooser_arbiter",
-                    "params:cascade",
+                    "cascade_settings",
                 ],
                 outputs="cascade_arbitrated_df",
                 name="arbitrate",

@@ -7,7 +7,7 @@ inference_batch engine + Laya cascade (shared setup, same queries) -> metrics.
 Usage:
     kedro run --pipeline=cascade_evaluation --params="taxonomy_key=ISCO"
     kedro run --pipeline=cascade_evaluation \
-        --params="taxonomy_key=ISCO,cascade_run=gpt_all,cascade.steps.topdown=llm,cascade.steps.bottomup=llm,cascade.steps.arbiter=llm"
+        --params="taxonomy_key=ISCO,eval_run=haiku_cascade,cascade.steps.topdown=haiku,cascade.steps.bottomup=haiku,cascade.steps.arbiter=haiku"
 """
 
 from kedro.pipeline import Pipeline, node, pipeline
@@ -30,7 +30,7 @@ def create_pipeline(**kwargs) -> Pipeline:
                 inputs=[
                     "error_analysis_classifai_targets",
                     "params:taxonomy_key",
-                    "params:cascade_eval",
+                    "params:llm_eval",
                 ],
                 outputs=["inference_queries_df", "cascade_eval_gold"],
                 name="build_eval_queries",
@@ -51,7 +51,8 @@ def create_pipeline(**kwargs) -> Pipeline:
                     "cascade_predictions_df",
                     "inference_taxonomy_df",
                     "params:cascade",
-                    "params:cascade_run",
+                    "params:choice_backends",
+                    "params:eval_run",
                 ],
                 outputs=["cascade_eval_metrics", "cascade_eval_comparison"],
                 name="compute_cascade_metrics",

@@ -20,6 +20,7 @@ import pandas as pd
 
 from taxomind.utils.choosers import Chooser, load_step_choosers
 from taxomind.utils.laya_utils import ChoiceResult
+from taxomind.utils.prompting import apply_profile, query_prompt_text, resolve_profile
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ def route_topdown(
                     )
                 ]
             result = chooser.choose(
-                query["text"],
+                query_prompt_text(query),
                 {code: option_texts[code] for code in children},
                 instructions,
             )
@@ -186,6 +187,7 @@ def route_topdown(
                     "level": int(level_of[result.code]),
                     "code": result.code,
                     "prob": _conf(result),
+                    "conf_source": result.conf_source,
                     "narrowed": narrowed,
                     "auto": not result.model_called,
                 }
@@ -200,6 +202,7 @@ def route_topdown(
             "query_id": query["query_id"],
             "code_a": None if current == ROOT else current,
             "conf_a": decided[-1]["prob"] if decided else (1.0 if path else None),
+            "conf_source_a": decided[-1]["conf_source"] if decided else None,
             "path_a": path,
             "model_calls_a": calls,
             "tokens_a": tokens,
@@ -244,7 +247,7 @@ def retrieve_and_choose(
     def _choose(query: pd.Series) -> Dict[str, Any]:
         candidates = top_by_similarity(query["embedding"], leaves, retrieval_index, top_k)
         result = chooser.choose(
-            query["text"],
+            query_prompt_text(query),
             {code: option_texts[code] for code, _ in candidates},
             instructions,
         )
@@ -252,6 +255,7 @@ def retrieve_and_choose(
             "query_id": query["query_id"],
             "code_b": result.code,
             "conf_b": _conf(result),
+            "conf_source_b": result.conf_source,
             "candidates_b": [{"code": c, "sim": s} for c, s in candidates],
             "model_calls_b": int(result.model_called),
             "tokens_b": result.tokens,
@@ -281,7 +285,7 @@ def _decide(row: pd.Series, chooser: Chooser, option_texts: Dict[str, str], inst
                 "stopping_reason": "agree", "arbiter_used": False}
     if code_a and code_b:
         result = chooser.choose(
-            row["text"],
+            query_prompt_text(row),
             {code_a: option_texts[code_a], code_b: option_texts[code_b]},
             instructions,
         )
@@ -325,8 +329,9 @@ def arbitrate(
         cascade_params["definition_max_chars"],
     )
     instructions = cascade_params["instructions"]["arbiter"]
+    query_cols = [c for c in ("query_id", "text", "prompt_text") if c in queries_df.columns]
     merged = (
-        queries_df[["query_id", "text"]]
+        queries_df[query_cols]
         .merge(path_a_df, on="query_id", how="left")
         .merge(path_b_df, on="query_id", how="left")
     )
@@ -411,6 +416,18 @@ def format_cascade_predictions(
 # ============================================================================
 
 
-def load_choosers(cascade_params: Dict[str, Any]) -> Tuple[Chooser, Chooser, Chooser]:
+def build_cascade_settings(
+    cascade_params: Dict[str, Any],
+    taxonomy_key: Optional[str],
+    taxonomy_profiles: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Fill {taxonomy}/{subject} in the cascade instructions for this taxonomy."""
+    return apply_profile(cascade_params, resolve_profile(taxonomy_key, taxonomy_profiles))
+
+
+def load_choosers(
+    cascade_params: Dict[str, Any],
+    choice_backends: Dict[str, Any],
+) -> Tuple[Chooser, Chooser, Chooser]:
     """Build the (topdown, bottomup, arbiter) backends once per run."""
-    return load_step_choosers(cascade_params)
+    return load_step_choosers(cascade_params.get("steps") or {}, choice_backends)

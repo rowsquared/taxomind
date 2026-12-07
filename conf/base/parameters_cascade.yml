@@ -1,58 +1,129 @@
-# Hybrid cascade inference — see docs/CASCADE_INFERENCE_README.md
+# Model-based classifiers (Laya cascade and LLM path choice) — see docs/CASCADE_INFERENCE_README.md
+
+# ----------------------------------------------------------------------------
+# Named model backends, shared by the cascade and the path classifier.
+# Only the backends a run uses are loaded. Override per run, e.g.
+#   --params="choice_backends.haiku.model=claude-sonnet-5-5"
+# ----------------------------------------------------------------------------
+choice_backends:
+  # Local Laya decision model (in-process). Cascade only.
+  laya:
+    type: laya
+    checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
+    max_len: 1024
+    device: null                 # auto
+    # Token budget for the whole option block (checkpoint default 256 when null). With many
+    # options Laya cuts each one to (head_max_len-16)/n tokens, so definitions get dropped;
+    # head tokens count against max_len, leaving max_len - head_max_len for the query text.
+    head_max_len: null
+
+  # Remote prompted LLM through any OpenAI-compatible API.
+  llm:
+    type: llm
+    provider: openai                     # openai (OpenAI-compatible API) | ollama | anthropic
+    model: "gpt-4.1-mini"
+    base_url: "https://api.openai.com/v1"
+    api_key_env: OPENAI_API_KEY          # env var holding the key; null for servers without auth
+    temperature: 0                       # null to omit (some reasoning models reject it)
+    max_tokens: 64                       # null to omit; raise for reasoning models
+    structured_output: true              # JSON-schema output validated with Pydantic
+    logprobs: true                       # confidence from token log-probs when available
+    top_logprobs: 20
+    timeout: 60
+    max_retries: 3
+    retry_backoff: 2.0
+    concurrency: 8                       # parallel requests across queries
+    extra_body: {}                       # passed through verbatim (e.g. reasoning_effort)
+
+  # Claude Haiku through the official Anthropic SDK. Key: ANTHROPIC_API_KEY (env or .env),
+  # or an `ant auth login` profile. No log-probs: confidence is the model's own estimate.
+  haiku:
+    type: llm
+    provider: anthropic
+    model: "claude-haiku-5-5"
+    api_key_env: ANTHROPIC_API_KEY
+    workspace_id_env: ANTHROPIC_WORKSPACE_ID   # needed only for keys not scoped to a workspace
+    thinking: adaptive                   # adaptive | disabled (disabled needs effort high or below)
+    effort: low                          # low | medium (model default) | high | xhigh | max
+    max_tokens: 2048                     # covers thinking + the JSON answer
+    structured_output: true
+    timeout: 60
+    max_retries: 8                       # SDK retries 429/5xx itself, honouring retry-after
+    concurrency: 4                       # org limit: 2M input tokens/min (rich prompts are ~14k)
+    extra_body: {}
+
+  # Local LLM served by Ollama (http://localhost:11434).
+  # Claude Sonnet: used to write taxonomy reference text (enrich_taxonomy_contrastive).
+  sonnet:
+    type: llm
+    provider: anthropic
+    model: "claude-sonnet-5-5"
+    api_key_env: ANTHROPIC_API_KEY
+    workspace_id_env: ANTHROPIC_WORKSPACE_ID
+    thinking: adaptive
+    effort: medium
+    max_tokens: 8000
+    structured_output: true
+    timeout: 180
+    max_retries: 3
+    concurrency: 8
+    extra_body: {}
+
+  # Claude Opus: adjudicates gold labels when the two Sonnet audits disagree.
+  opus:
+    type: llm
+    provider: anthropic
+    model: "claude-opus-5-5"
+    api_key_env: ANTHROPIC_API_KEY
+    workspace_id_env: ANTHROPIC_WORKSPACE_ID
+    thinking: adaptive         # Opus 5.5 cannot disable thinking; effort is the control
+    effort: high
+    max_tokens: 16000
+    structured_output: true
+    timeout: 300
+    max_retries: 8
+    concurrency: 4
+    extra_body: {}
+
+  ollama:
+    type: llm
+    provider: ollama
+    model: "qwen2.5:7b-instruct"
+    base_url: "http://localhost:11434"
+    api_key_env: null
+    temperature: 0
+    max_tokens: 64
+    structured_output: true              # Ollama `format` with the JSON schema
+    logprobs: true                       # needs Ollama >= 0.12; ignored by older servers
+    top_logprobs: 20
+    timeout: 120
+    max_retries: 2
+    retry_backoff: 2.0
+    concurrency: 2
+    extra_body: {}
+
+# ----------------------------------------------------------------------------
+# What each taxonomy classifies, used in prompts as {taxonomy} and {subject}.
+# A taxonomy without a profile gets "{taxonomy}" = its key and "{subject}" = "the record".
+# ----------------------------------------------------------------------------
+taxonomy_profiles:
+  ISCO:
+    name: "ISCO-08 (International Standard Classification of Occupations)"
+    subject: "the occupation of the person described, i.e. the job they do"
+  ISIC:
+    name: "ISIC Rev. 4 (International Standard Industrial Classification of economic activities)"
+    subject: "the economic activity (industry) of the establishment where the person works"
+
+# ----------------------------------------------------------------------------
+# Hybrid cascade: one discrete choice per step.
+# ----------------------------------------------------------------------------
 cascade:
-  # Which backend makes each decision. Values are names from `backends` below.
-  # Override per run, e.g. --params="cascade.steps.arbiter=llm"
+  # Which backend makes each decision. Values are names from `choice_backends`.
+  # Override per run, e.g. --params="cascade.steps.arbiter=haiku"
   steps:
     topdown: laya    # Path A: one choice per taxonomy level
     bottomup: laya   # Path B: one flat choice among the top_k retrieved leaves
     arbiter: laya    # binary choice when A and B disagree
-
-  # Named backends. Only the ones referenced in `steps` are loaded.
-  backends:
-    # Local Laya decision model (in-process).
-    laya:
-      type: laya
-      checkpoint: "multilingual"   # laya alias = convaiinnovations/laya, subfolder "multilingual"
-      max_len: 1024
-      device: null                 # auto
-      # Token budget for the whole option block (checkpoint default 256 when null). With many
-      # options Laya cuts each one to (head_max_len-16)/n tokens, so definitions get dropped;
-      # head tokens count against max_len, leaving max_len - head_max_len for the query text.
-      head_max_len: null
-
-    # Remote prompted LLM through any OpenAI-compatible API.
-    llm:
-      type: llm
-      provider: openai                     # openai (OpenAI-compatible API) | ollama (native API)
-      model: "gpt-4.1-mini"
-      base_url: "https://api.openai.com/v1"
-      api_key_env: OPENAI_API_KEY          # env var holding the key; null for servers without auth
-      temperature: 0                       # null to omit (some reasoning models reject it)
-      max_tokens: 16                       # null to omit; raise for reasoning models
-      logprobs: true                       # option probabilities from token log-probs when available
-      top_logprobs: 20
-      timeout: 60
-      max_retries: 3
-      retry_backoff: 2.0
-      concurrency: 8                       # parallel requests across queries
-      extra_body: {}                       # passed through verbatim (e.g. reasoning_effort)
-
-    # Local LLM served by Ollama (http://localhost:11434).
-    ollama:
-      type: llm
-      provider: ollama
-      model: "qwen2.5:7b-instruct"
-      base_url: "http://localhost:11434"
-      api_key_env: null
-      temperature: 0
-      max_tokens: 16
-      logprobs: true                       # needs Ollama >= 0.12; ignored by older servers
-      top_logprobs: 20
-      timeout: 120
-      max_retries: 2
-      retry_backoff: 2.0
-      concurrency: 2
-      extra_body: {}
 
   top_k: 20               # Path B candidate count
   max_options: 25         # wide-node guard for Path A
@@ -60,13 +131,74 @@ cascade:
   option_text: "label_definition"   # label | label_definition
   definition_max_chars: 200
   instructions:
-    topdown: "Select the category that best describes the activity or occupation in the text."
-    bottomup: "Select the category that best describes the activity or occupation in the text."
-    arbiter: "Which of these two categories best describes the activity or occupation in the text?"
+    topdown: "Select the category that best describes {subject}."
+    bottomup: "Select the category that best describes {subject}."
+    arbiter: "Which of these two categories best describes {subject}?"
 
-# Benchmark run name: results go to data/08_reporting/cascade_eval/<cascade_run>/
-cascade_run: default
+# ----------------------------------------------------------------------------
+# LLM path choice: retrieve the top_k most similar root-to-leaf paths, then the
+# LLM picks one path and the deepest level the record's information supports.
+# ----------------------------------------------------------------------------
+path_choice:
+  backend: haiku           # a `type: llm` backend from choice_backends
+  top_k: 30                # candidate paths shown to the model
+  path_scoring: leaf       # how a path's similarity combines its nodes: mean | max | leaf
+  # Node similarity = mean cosine over these taxonomy embedding columns (a view a node
+  # lacks is skipped). Label-only retrieval: [embedding_label]. Retrieval recall@30 on
+  # the 500-query eval sets: ISCO 0.918 -> 0.960, ISIC 0.900 -> 0.918 vs label-only.
+  # Subtracting negative-example similarity was inconsistent (ISCO worse), so it is not used.
+  node_views: [embedding_label, embedding_definition, embedding_examples]
+  # What the model reads about each candidate node (listed once per node):
+  #   label | label_definition (official definition, cut to definition_max_chars)
+  #   contrastive: short definition + example records + "not:" records from
+  #     enrich_taxonomy_contrastive (reference_dir/<taxonomy_key>.parquet)
+  # Default label: on the reviewed gold, neither the official nor the Sonnet short
+  # definitions changed accuracy measurably, and the "not:" records lowered it
+  # (ISCO -4.2 points, ISIC -3.2) at about twice the tokens.
+  option_text: "label"
+  definition_max_chars: 150
+  reference_dir: data/03_primary/taxonomies/contrastive
+  n_positive_shown: 3
+  n_negative_shown: 2
+  # Laya backend only: one Laya choice over the candidate paths, then stop at the
+  # deepest node whose summed path probability is >= stop_threshold.
+  stop_threshold: 0.5
+  laya_instructions: "Select the category that best describes {subject}."
+  laya_definition_chars: 120   # contrastive: leaf short definition appended to each option
+  instructions: >-
+    You classify records into the hierarchical taxonomy {taxonomy}, according to {subject}.
+    You get the record's fields and a numbered list of candidate paths, each going from
+    the broadest level (level 1) down to the most specific one. Choose the path that fits
+    the record best. Then choose the deepest level of that path that the record's
+    information supports: stop at a broader level when the fields do not say enough to
+    tell the more specific categories apart, and never guess a more specific level.
+    Give your confidence, from 0 (guess) to 1 (certain), that the category at the chosen
+    level is correct. When category notes are given, use them: the example records show
+    what belongs in a category, and the records after "not:" belong to the category named
+    in brackets instead.
 
-cascade_eval:
+# Blind review of the eval set's gold labels (kedro run --pipeline=gold_audit).
+# Candidates shown in random order: gold code, a path_eval run's prediction, current engine.
+gold_audit:
+  backend: sonnet
+  predictions_run: haiku_paths       # data/08_reporting/path_eval/<run>/comparison.csv
+  predictions_dir: data/08_reporting/path_eval
+  use_reference: true                # show contrastive short definitions / examples
+  reference_dir: data/03_primary/taxonomies/contrastive
+  seed: 7
+  limit: null
+
+# ----------------------------------------------------------------------------
+# Evaluation
+# ----------------------------------------------------------------------------
+# Benchmark run name: results go to data/08_reporting/{cascade_eval,path_eval}/<eval_run>/
+eval_run: default
+
+llm_eval:
   sample_size: 500        # null = all
   seed: 42
+  # Record fields shown to the model as labeled lines, in this order ("Label: value").
+  # Empty: every field_* column with a label derived from its name.
+  query_fields:
+    field_job_description: "Job description"
+    field_occupation_description: "Industry / workplace"

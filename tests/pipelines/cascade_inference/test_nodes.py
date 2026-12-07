@@ -90,7 +90,9 @@ def test_path_a_single_child_skips_model(make_queries, taxonomy_df, taxonomy_gra
     assert row["code_a"] == "B2_0"
     assert row["model_calls_a"] == 2            # root + B's children; B2 -> B2_0 auto
     assert len(agent.calls) == 2
-    assert row["path_a"][-1] == {"level": 3, "code": "B2_0", "prob": 1.0, "narrowed": False, "auto": True}
+    assert row["path_a"][-1] == {
+        "level": 3, "code": "B2_0", "prob": 1.0, "conf_source": None, "narrowed": False, "auto": True,
+    }
 
 
 def test_path_a_confidence_ignores_auto_selected_steps(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
@@ -308,6 +310,27 @@ def test_concurrent_backend_keeps_query_order(make_queries, taxonomy_df, taxonom
 
 def test_load_choosers_delegates_to_step_config(monkeypatch):
     seen = {}
-    monkeypatch.setattr(nodes, "load_step_choosers", lambda params: seen.setdefault("p", params) and (1, 2, 3))
-    assert nodes.load_choosers({"steps": {}}) == (1, 2, 3)
-    assert seen["p"] == {"steps": {}}
+    def fake(steps, backends):
+        seen.update(steps=steps, backends=backends)
+        return 1, 2, 3
+
+    monkeypatch.setattr(nodes, "load_step_choosers", fake)
+    assert nodes.load_choosers({"steps": {"topdown": "x"}}, {"x": {}}) == (1, 2, 3)
+    assert seen == {"steps": {"topdown": "x"}, "backends": {"x": {}}}
+
+
+def test_cascade_settings_fill_taxonomy_profile(cascade_params):
+    params = dict(cascade_params, instructions={"topdown": "Describe {subject} in {taxonomy}"})
+    out = nodes.build_cascade_settings(params, "T", {"T": {"name": "Test tax", "subject": "the job"}})
+    assert out["instructions"]["topdown"] == "Describe the job in Test tax"
+    generic = nodes.build_cascade_settings(params, "OTHER", {"T": {"name": "x"}})
+    assert generic["instructions"]["topdown"] == "Describe the record in OTHER"
+    assert params["instructions"]["topdown"] == "Describe {subject} in {taxonomy}"   # not mutated
+
+
+def test_prompt_text_is_what_the_model_reads(make_queries, taxonomy_df, taxonomy_graph, retrieval_index, cascade_params):
+    queries = make_queries(["raw text"])
+    queries["prompt_text"] = ["Job: A1 worker\nIndustry: A"]
+    agent = FakeAgent()
+    nodes.retrieve_and_choose(queries, taxonomy_df, taxonomy_graph, retrieval_index, LayaChooser(agent), cascade_params)
+    assert agent.calls[0]["text"] == "Job: A1 worker\nIndustry: A"

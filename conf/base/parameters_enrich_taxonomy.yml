@@ -16,3 +16,25 @@ enrich_taxonomy:
   # Processing options
   max_rows: null  # Set to int for dry run (e.g., 10)
   apply_cleaned: true  # Overwrite definition/examples with cleaned versions
+
+# enrich_taxonomy_contrastive: an LLM backend (choice_backends) writes, per node, a short
+# definition, positive examples and hard negatives taken from similar nodes elsewhere in
+# the tree. Output: data/03_primary/taxonomies/contrastive/<taxonomy_key>.parquet
+taxonomy_contrastive:
+  backend: sonnet
+  # Neighbours: same level, ranked by embedding similarity (mean of these views)
+  views: [embedding_label, embedding_definition, embedding_examples]
+  n_neighbours: 6        # shown to the model for the negatives
+  pool: 25               # most similar nodes considered
+  max_siblings: 2        # at most this many neighbours share the node's parent
+  min_other_branch: 2    # at least this many from a different top-level branch (if in the pool)
+  # What to write
+  n_positive: 6
+  n_negative: 4
+  n_vague: 2             # non-leaf nodes: positives too vague for a single subcategory
+  definition_words: 30
+  max_chars: 400         # official text shown per node
+  # Runs
+  resume_from: data/03_primary/taxonomies/contrastive   # reuse error-free rows from a previous run
+  codes: null            # only these codes: a list, or "5120 9112" on the CLI
+  limit: null            # at most this many new nodes

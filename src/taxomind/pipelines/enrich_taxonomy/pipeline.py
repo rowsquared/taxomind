@@ -13,6 +13,7 @@ This pipeline:
 from kedro.pipeline import Pipeline, node
 
 from taxomind.utils import embedding_utils
+from .contrastive import enrich_taxonomy_contrastive
 from .nodes import (
     build_parent_paths,
     build_similar_labels,
@@ -83,5 +84,28 @@ def create_pipeline(**kwargs) -> Pipeline:
                 outputs="taxonomy_definition_llm",
                 name="finalize_enriched_taxonomy",
             ),
+        ]
+    )
+
+
+def create_contrastive_pipeline(**kwargs) -> Pipeline:
+    """Short definitions + positive / hard-negative examples from an LLM backend.
+
+    kedro run --pipeline=enrich_taxonomy_contrastive --params="taxonomy_key=ISCO"
+    """
+    return Pipeline(
+        [
+            node(
+                func=enrich_taxonomy_contrastive,
+                inputs=[
+                    "taxonomy_index",
+                    "params:taxonomy_key",
+                    "params:taxonomy_contrastive",
+                    "params:choice_backends",
+                    "params:taxonomy_profiles",
+                ],
+                outputs="taxonomy_contrastive",
+                name="enrich_taxonomy_contrastive",
+            )
         ]
     )

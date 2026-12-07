@@ -170,8 +170,16 @@ def load_classifai_validation_targets(
 
         df["ISIC_1"] = df.apply(fill_isic1, axis=1)
 
+    # Raw record fields (field_* / support_*), kept so prompts can label them.
+    field_cols = [c for c in df.columns if c.startswith(("field_", "support_"))]
+
     records: List[Dict[str, Any]] = []
     for _, row in df.iterrows():
+        query_fields = {
+            col: row[col]
+            for col in field_cols
+            if not pd.isna(row[col]) and str(row[col]).strip()
+        }
         for taxonomy_key in ("ISCO", "ISIC"):
             target_code, target_level = _pick_deepest_code(row, taxonomy_key)
             records.append({
@@ -180,6 +188,7 @@ def load_classifai_validation_targets(
                 "query_id": row["query_id"],
                 "source_id": row.get("id", ""),
                 "query_text": row.get("query_text", ""),
+                "query_fields": query_fields,
                 "target_code": target_code,
                 "target_level": target_level,
             })

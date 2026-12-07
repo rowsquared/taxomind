@@ -21,6 +21,13 @@ from taxomind.pipelines.cascade_inference import (
 from taxomind.pipelines.cascade_evaluation import (
     pipeline as cascade_evaluation_pipeline,
 )
+from taxomind.pipelines.gold_audit import pipeline as gold_audit_pipeline
+from taxomind.pipelines.path_inference import (
+    pipeline as path_inference_pipeline,
+)
+from taxomind.pipelines.path_evaluation import (
+    pipeline as path_evaluation_pipeline,
+)
 
 
 def register_pipelines() -> dict[str, Pipeline]:
@@ -36,8 +43,11 @@ def register_pipelines() -> dict[str, Pipeline]:
     error_analysis_pipe = error_analysis_pipeline.create_pipeline()
     learning_pipe = learning_pipeline.create_pipeline()
     enrich_taxonomy_pipe = enrich_taxonomy_pipeline.create_pipeline()
+    enrich_contrastive_pipe = enrich_taxonomy_pipeline.create_contrastive_pipeline()
     cascade_inference_pipe = cascade_inference_pipeline.create_pipeline()
     cascade_evaluation_pipe = cascade_evaluation_pipeline.create_pipeline()
+    path_inference_pipe = path_inference_pipeline.create_pipeline()
+    path_evaluation_pipe = path_evaluation_pipeline.create_pipeline()
 
     pipelines = {
         "build_taxonomy": build_taxonomy_pipe,
@@ -46,8 +56,12 @@ def register_pipelines() -> dict[str, Pipeline]:
         "error_analysis": error_analysis_pipe,
         "learning_pipe": learning_pipe,
         "enrich_taxonomy": enrich_taxonomy_pipe,
+        "enrich_taxonomy_contrastive": enrich_contrastive_pipe,
+        "gold_audit": gold_audit_pipeline.create_pipeline(),
         "cascade_inference": cascade_inference_pipe,
         "cascade_evaluation": cascade_evaluation_pipe,
+        "path_inference": path_inference_pipe,
+        "path_evaluation": path_evaluation_pipe,
     }
 
     return pipelines

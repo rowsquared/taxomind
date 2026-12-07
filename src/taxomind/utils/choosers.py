@@ -1,10 +1,11 @@
 """
-Backend selection for the cascade's discrete choices.
+Backend selection for the model-based classifiers.
 
-``cascade.backends`` defines named backends (``type: laya`` or ``type: llm``)
-and ``cascade.steps`` maps each step (``topdown``, ``bottomup``, ``arbiter``)
-to one of them. Only backends that a step uses are built, and steps that name
-the same backend share one instance (so a Laya checkpoint loads once).
+``choice_backends`` defines named backends (``type: laya`` or ``type: llm``).
+``cascade.steps`` maps each cascade step (``topdown``, ``bottomup``,
+``arbiter``) to one of them and ``path_choice.backend`` names the path
+classifier's backend. Only backends in use are built, and cascade steps that
+name the same backend share one instance (so a Laya checkpoint loads once).
 """
 
 from __future__ import annotations
@@ -51,34 +52,46 @@ def build_chooser(config: Dict[str, Any]) -> Chooser:
 
 
 def load_step_choosers(
-    cascade_params: Dict[str, Any],
+    steps: Dict[str, Any],
+    backends: Dict[str, Any],
     builder=build_chooser,
 ) -> Tuple[Chooser, Chooser, Chooser]:
     """Return the (topdown, bottomup, arbiter) choosers named in ``cascade.steps``."""
-    backends = cascade_params.get("backends") or {}
-    steps = cascade_params.get("steps") or {}
+    backends = backends or {}
+    steps = steps or {}
     built: Dict[str, Chooser] = {}
     out = []
     for step in STEPS:
         name = steps.get(step)
         if name not in backends:
             raise ValueError(
-                f"cascade.steps.{step} = {name!r} is not defined in cascade.backends "
+                f"cascade.steps.{step} = {name!r} is not defined in choice_backends "
                 f"(available: {sorted(backends)})"
             )
         if name not in built:
             built[name] = builder(dict(backends[name]))
-            logger.info(f"Cascade backend {name!r}: {built[name].describe()}")
+            logger.info(f"Backend {name!r}: {built[name].describe()}")
         out.append(built[name])
     logger.info("Cascade steps: " + ", ".join(f"{s}={steps[s]}" for s in STEPS))
     return out[0], out[1], out[2]
 
 
-def describe_steps(cascade_params: Dict[str, Any]) -> Dict[str, Any]:
+def load_backend(name: str, backends: Dict[str, Any], builder=build_chooser) -> Chooser:
+    """Build one named backend."""
+    backends = backends or {}
+    if name not in backends:
+        raise ValueError(f"Backend {name!r} is not defined in choice_backends (available: {sorted(backends)})")
+    chooser = builder(dict(backends[name]))
+    logger.info(f"Backend {name!r}: {chooser.describe()}")
+    return chooser
+
+
+def describe_backend(name: Optional[str], backends: Dict[str, Any]) -> Dict[str, Any]:
+    """Config of one named backend, for reports (env var names only, never secrets)."""
+    return {"backend": name, **dict((backends or {}).get(name) or {})}
+
+
+def describe_steps(steps: Dict[str, Any], backends: Dict[str, Any]) -> Dict[str, Any]:
     """Self-describing record of which backend config ran each step (no secrets)."""
-    backends = cascade_params.get("backends") or {}
-    steps = cascade_params.get("steps") or {}
-    return {
-        step: {"backend": steps.get(step), **dict(backends.get(steps.get(step)) or {})}
-        for step in STEPS
-    }
+    steps = steps or {}
+    return {step: describe_backend(steps.get(step), backends) for step in STEPS}

@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from taxomind.utils.choosers import describe_steps
+from taxomind.utils.prompting import format_query_fields
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,14 @@ def build_eval_queries(
         df = df.sample(n=int(sample_size), random_state=int(eval_params.get("seed", 42)))
     df = df.reset_index(drop=True)
 
-    queries = pd.DataFrame({"query_id": range(len(df)), "text": df["query_text"]})
+    labels = eval_params.get("query_fields") or None
+    if "query_fields" in df.columns:
+        prompt_text = [format_query_fields(f if isinstance(f, dict) else {}, labels) for f in df["query_fields"]]
+    else:
+        prompt_text = [""] * len(df)
+    queries = pd.DataFrame(
+        {"query_id": range(len(df)), "text": df["query_text"], "prompt_text": prompt_text}
+    )
     target_level = (
         pd.to_numeric(df["target_level"], errors="coerce")
         if "target_level" in df.columns
@@ -104,6 +112,60 @@ def _first_error_level(path: Any, gold: str, gold_level: int, anc: Dict[str, Dic
     return "none"
 
 
+def add_gold_columns(df: pd.DataFrame, anc: Dict[str, Dict[int, str]]) -> pd.DataFrame:
+    """Add ``gold_known`` and ``gold_level`` (object dtype keeps Python ints)."""
+    df = df.copy()
+    df["gold_known"] = df["target_code"].map(lambda c: c in anc)
+    df["gold_level"] = pd.Series(
+        [
+            max(anc[code]) if known_code else None
+            for code, known_code in zip(df["target_code"], df["gold_known"])
+        ],
+        index=df.index,
+        dtype=object,
+    )
+    return df
+
+
+def system_metrics(
+    known: pd.DataFrame,
+    col: str,
+    anc: Dict[str, Dict[int, str]],
+    max_depth: int,
+) -> Dict[str, Any]:
+    """Accuracy and depth diagnostics for one prediction column.
+
+    ``accuracy_at_gold_level``: the prediction's ancestor at the gold level is the
+    gold code (a deeper prediction under the gold code counts as correct).
+    ``exact_match_rate``: prediction == gold code. ``too_shallow_rate`` /
+    ``too_deep_rate``: prediction stops above / goes below the gold level.
+    """
+    n = len(known)
+    by_level = {}
+    for level in range(1, max_depth + 1):
+        eligible = known[known["gold_level"] >= level]
+        hits = sum(
+            _correct_at(r[col], r["target_code"], level, anc)
+            for _, r in eligible.iterrows()
+        )
+        by_level[str(level)] = _ratio(hits, len(eligible))
+    correct = sum(
+        _correct_at(r[col], r["target_code"], r["gold_level"], anc) for _, r in known.iterrows()
+    )
+    pred_levels = [
+        max(anc[p]) if p in anc else None for p in known[col]
+    ]
+    pairs = [(p, g) for p, g in zip(pred_levels, known["gold_level"]) if p is not None]
+    return {
+        "accuracy_at_gold_level": _ratio(correct, n),
+        "accuracy_by_level": by_level,
+        "exact_match_rate": _ratio(sum(p == g for p, g in zip(known[col], known["target_code"])), n),
+        "too_shallow_rate": _ratio(sum(p < g for p, g in pairs), n),
+        "too_deep_rate": _ratio(sum(p > g for p, g in pairs), n),
+        "null_rate": _ratio(known[col].isna().sum(), n),
+    }
+
+
 # ============================================================================
 # Metrics
 # ============================================================================
@@ -115,6 +177,7 @@ def compute_cascade_metrics(
     cascade_predictions_df: pd.DataFrame,
     taxonomy_df: pd.DataFrame,
     cascade_params: Optional[Dict[str, Any]] = None,
+    choice_backends: Optional[Dict[str, Any]] = None,
     run_name: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], pd.DataFrame]:
     """Accuracy per system and level, plus cascade agreement/arbiter diagnostics."""
@@ -128,17 +191,7 @@ def compute_cascade_metrics(
     df = gold_df.merge(current, on="query_id", how="left").merge(
         cascade_predictions_df, on="query_id", how="left"
     )
-    df = df.astype(object).where(df.notna(), None)
-    df["gold_known"] = df["target_code"].map(lambda c: c in anc)
-    # object dtype keeps Python ints (a float column would break range()/dict keys)
-    df["gold_level"] = pd.Series(
-        [
-            max(anc[code]) if known_code else None
-            for code, known_code in zip(df["target_code"], df["gold_known"])
-        ],
-        index=df.index,
-        dtype=object,
-    )
+    df = add_gold_columns(df.astype(object).where(df.notna(), None), anc)
 
     for system, col in SYSTEM_COLUMNS.items():
         df[f"{system}_correct"] = df.apply(
@@ -150,21 +203,10 @@ def compute_cascade_metrics(
     known = df[df["gold_known"]]
     n = len(known)
 
-    systems: Dict[str, Any] = {}
-    for system, col in SYSTEM_COLUMNS.items():
-        by_level = {}
-        for level in range(1, max_depth + 1):
-            eligible = known[known["gold_level"] >= level]
-            hits = sum(
-                _correct_at(r[col], r["target_code"], level, anc)
-                for _, r in eligible.iterrows()
-            )
-            by_level[str(level)] = _ratio(hits, len(eligible))
-        systems[system] = {
-            "accuracy_at_gold_level": _ratio(known[f"{system}_correct"].sum(), n),
-            "accuracy_by_level": by_level,
-            "null_rate": _ratio(known[col].isna().sum(), n),
-        }
+    systems: Dict[str, Any] = {
+        system: system_metrics(known, col, anc, max_depth)
+        for system, col in SYSTEM_COLUMNS.items()
+    }
 
     both = known[known["code_a"].notna() & known["code_b"].notna()]
     agree = both[both["code_a"] == both["code_b"]]
@@ -218,7 +260,11 @@ def compute_cascade_metrics(
 
     metrics = {
         "run": run_name,
-        "backends": describe_steps(cascade_params) if cascade_params else None,
+        "strategy": "cascade",
+        "backends": (
+            describe_steps(cascade_params.get("steps") or {}, choice_backends or {})
+            if cascade_params else None
+        ),
         "n_queries": n,
         "gold_unknown": int((~df["gold_known"].astype(bool)).sum()),
         "systems": systems,

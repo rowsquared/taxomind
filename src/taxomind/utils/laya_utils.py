@@ -28,6 +28,8 @@ class ChoiceResult:
     error: Optional[str] = None
     model_called: bool = False
     tokens: int = 0
+    # Where the confidence comes from: "laya", "logprobs", "self_reported", "single_option" or None.
+    conf_source: Optional[str] = None
 
 
 def _is_blank(text: Any) -> bool:
@@ -167,5 +169,6 @@ class LayaChooser:
                 model_called=True,
             )
         return ChoiceResult(
-            code=code, probs=probs, latency_ms=latency, model_called=True
+            code=code, probs=probs, latency_ms=latency, model_called=True,
+            conf_source="laya" if probs else None,
         )

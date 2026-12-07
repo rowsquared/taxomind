@@ -8,6 +8,7 @@ def _free_data_inputs(pipe):
 def test_core_pipeline_nodes_and_outputs():
     core = cascade_pipeline.create_core_pipeline()
     assert {n.name for n in core.nodes} == {
+        "build_cascade_settings",
         "load_choosers",
         "route_topdown",
         "retrieve_and_choose",

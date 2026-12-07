@@ -5,13 +5,10 @@ from taxomind.utils.llm_chooser import LLMChooser
 
 
 def _params(steps):
-    return {
-        "steps": steps,
-        "backends": {
+    return steps, {
             "laya": {"type": "laya", "checkpoint": "multilingual"},
             "llm": {"type": "llm", "provider": "openai", "model": "m", "api_key_env": None},
-        },
-    }
+        }
 
 
 class Built:
@@ -30,7 +27,7 @@ def test_steps_naming_same_backend_share_one_instance():
         return Built(config)
 
     td, bu, arb = choosers.load_step_choosers(
-        _params({"topdown": "laya", "bottomup": "laya", "arbiter": "llm"}), builder=builder
+        *_params({"topdown": "laya", "bottomup": "laya", "arbiter": "llm"}), builder=builder
     )
     assert td is bu and td is not arb
     assert sorted(built) == ["laya", "llm"]
@@ -40,7 +37,7 @@ def test_steps_naming_same_backend_share_one_instance():
 def test_unused_backends_are_not_built():
     built = []
     choosers.load_step_choosers(
-        _params({"topdown": "llm", "bottomup": "llm", "arbiter": "llm"}),
+        *_params({"topdown": "llm", "bottomup": "llm", "arbiter": "llm"}),
         builder=lambda c: built.append(c["type"]) or Built(c),
     )
     assert built == ["llm"]
@@ -49,7 +46,7 @@ def test_unused_backends_are_not_built():
 def test_unknown_step_backend_is_a_clear_error():
     with pytest.raises(ValueError, match="cascade.steps.arbiter = 'gpt'"):
         choosers.load_step_choosers(
-            _params({"topdown": "laya", "bottomup": "laya", "arbiter": "gpt"}), builder=Built
+            *_params({"topdown": "laya", "bottomup": "laya", "arbiter": "gpt"}), builder=Built
         )
 
 
@@ -74,7 +71,14 @@ def test_build_chooser_laya_uses_checkpoint_settings(monkeypatch):
 
 
 def test_describe_steps_records_backend_per_step():
-    desc = choosers.describe_steps(_params({"topdown": "laya", "bottomup": "llm", "arbiter": "llm"}))
+    desc = choosers.describe_steps(*_params({"topdown": "laya", "bottomup": "llm", "arbiter": "llm"}))
     assert desc["topdown"]["backend"] == "laya"
     assert desc["bottomup"]["model"] == "m"
     assert desc["arbiter"]["type"] == "llm"
+
+
+def test_load_backend_by_name():
+    steps, backends = _params({})
+    assert choosers.load_backend("llm", backends, builder=Built).config["model"] == "m"
+    with pytest.raises(ValueError, match="'nope'"):
+        choosers.load_backend("nope", backends, builder=Built)
