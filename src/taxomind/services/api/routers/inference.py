@@ -142,6 +142,9 @@ async def create_inference_job(
 @router.post(
     "/classify/{job_id}/cancel",
     response_model=InferenceStatusResponse,
+    # Fields a result never set (e.g. method/code on engine results) are left out,
+    # so engine responses look exactly as before.
+    response_model_exclude_unset=True,
     dependencies=[Depends(verify_token)],
 )
 async def cancel_inference_job(
@@ -179,6 +182,9 @@ async def cancel_inference_job(
 @router.get(
     "/classify/{job_id}/status",
     response_model=InferenceStatusResponse,
+    # Fields a result never set (e.g. method/code on engine results) are left out,
+    # so engine responses look exactly as before.
+    response_model_exclude_unset=True,
     dependencies=[Depends(verify_token)],
 )
 async def get_inference_status(

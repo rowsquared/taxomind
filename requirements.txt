@@ -16,4 +16,6 @@ ollama
 einops
 kedro-boot>=0.3.0
 
+# Optional classification methods (/classify method=...): local Laya and Claude
 laya>=0.4.4
+anthropic>=2.0

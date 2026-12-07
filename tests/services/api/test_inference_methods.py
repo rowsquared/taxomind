@@ -232,9 +232,10 @@ def test_engine_unchanged(monkeypatch):
     del data["method"]  # old payloads have no method
     svc.run_pipeline("j5", "ISCO", data)
     res = store.jobs["j5"]["result"]
-    assert res["method"] == "engine"
+    # Same stored shape as on main: no method/code/confidence/error keys.
+    assert set(res) == {"taxonomyKey", "results"}
+    assert set(res["results"][0]) == {"sentence_id", "text", "predictions"}
     assert res["results"][0]["predictions"] == {1: "Service", 2: "Personal Service", 3: "Cooks", 4: "Cooks"}
-    assert res["results"][0]["confidence"] is None
 
 
 # -- router --------------------------------------------------------------------
@@ -302,3 +303,40 @@ def test_choosers_survive_kedro_boot_deepcopy(monkeypatch):
     monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: object())
     chooser = LLMChooser(provider="anthropic", model="m", api_key=KEY)
     assert copy.deepcopy(chooser) is chooser
+
+
+def test_engine_status_response_has_mains_fields(client):
+    c, _, store = client
+    store.create_job(
+        "s1", status="completed", taxonomy_key="ISCO", message="done", created_at="2026-12-07T10:00:00Z",
+        result={"taxonomyKey": "ISCO", "results": [{"sentence_id": "a", "text": "t", "predictions": {1: "X"}}]},
+    )
+    body = c.get("/classify/s1/status").json()
+    assert set(body) == {"jobId", "status", "taxonomyKey", "message", "createdAt", "progress",
+                         "startedAt", "completedAt", "failedAt", "error", "result"}
+    assert body["result"] == {"taxonomyKey": "ISCO", "results": [{"sentence_id": "a", "text": "t", "predictions": {"1": "X"}}]}
+
+
+def test_new_method_status_response_has_new_fields(client):
+    c, _, store = client
+    store.create_job(
+        "s2", status="completed", taxonomy_key="ISCO", message="done", created_at="2026-12-07T10:00:00Z",
+        result={"taxonomyKey": "ISCO", "method": "llm_path_choice", "results": [
+            {"sentence_id": "a", "text": "t", "predictions": {1: "X"}, "code": "1", "confidence": 0.8, "error": None}]},
+    )
+    body = c.get("/classify/s2/status").json()
+    assert body["result"]["method"] == "llm_path_choice"
+    assert body["result"]["results"][0]["code"] == "1"
+
+
+def test_env_or_dotenv_does_not_touch_environ(tmp_path, monkeypatch):
+    import os
+
+    from taxomind.utils.llm_chooser import _env_or_dotenv
+
+    (tmp_path / ".env").write_text("SOME_KEY=from-dotenv\nAPI_AUTH_ENABLED=false\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SOME_KEY", raising=False)
+    monkeypatch.delenv("API_AUTH_ENABLED", raising=False)
+    assert _env_or_dotenv("SOME_KEY") == "from-dotenv"
+    assert "SOME_KEY" not in os.environ and "API_AUTH_ENABLED" not in os.environ

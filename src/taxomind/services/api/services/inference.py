@@ -133,7 +133,7 @@ class InferencePipelineService(BasePipelineService):
             if not query_texts:
                 empty_result = InferenceResult(
                     taxonomyKey=taxonomy_key,
-                    method=method.value,
+                    **_method_field(method),
                     results=[
                         PredictionResult(
                             sentence_id=sentence_id,
@@ -149,7 +149,7 @@ class InferencePipelineService(BasePipelineService):
                     progress=1.0,
                     message="Inference completed (no valid text to classify)",
                     completed_at=datetime.now(UTC),
-                    result=empty_result.model_dump(),
+                    result=empty_result.model_dump(exclude_unset=True),
                 )
                 return
 
@@ -210,7 +210,7 @@ class InferencePipelineService(BasePipelineService):
                 progress=1.0,
                 message="Inference completed successfully",
                 completed_at=datetime.now(UTC),
-                result=inference_result.model_dump(),
+                result=inference_result.model_dump(exclude_unset=True),
             )
 
         except Exception as e:
@@ -332,9 +332,12 @@ class InferencePipelineService(BasePipelineService):
                 sentence_id=sentence_id,
                 text=text,
                 predictions=predictions,
-                code=predicted_code,
-                confidence=_float_or_none(row.get("score")) if ancestors is not None else None,
-                error=_clean_code(row.get("error")) if ancestors is not None else None,
+                # The engine's results keep exactly the fields they had before.
+                **({} if ancestors is None else {
+                    "code": predicted_code,
+                    "confidence": _float_or_none(row.get("score")),
+                    "error": _clean_code(row.get("error")),
+                }),
             )
 
         results: list[PredictionResult] = []
@@ -348,7 +351,12 @@ class InferencePipelineService(BasePipelineService):
                 )
             results.append(result)
 
-        return InferenceResult(taxonomyKey=taxonomy_key, method=method.value, results=results)
+        return InferenceResult(taxonomyKey=taxonomy_key, results=results, **_method_field(method))
+
+
+def _method_field(method: InferenceMethod) -> Dict[str, Any]:
+    """``method`` is reported for the new methods only; engine results are unchanged."""
+    return {} if method == InferenceMethod.engine else {"method": method.value}
 
 
 def _clean_code(value: Any) -> str | None:

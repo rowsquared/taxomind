@@ -36,5 +36,11 @@ kedro-boot==0.3.0
 dramatiq[redis]==2.0.1
 redis==6.4.0
 
+# Optional /classify methods (the default engine needs neither):
+# laya_path_choice / laya_cascade (downloads the Laya checkpoint on first use)
+laya==0.4.6
+# llm_path_choice with Claude backends (callers send their own key)
+anthropic==2.17.0
+
 # Optional: Uncomment if using ollama in production
 # ollama==0.6.1

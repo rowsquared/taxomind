@@ -47,12 +47,25 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from taxomind.utils.laya_utils import ChoiceResult, _is_blank
 
-try:  # optional: pick up API keys kept in the project's .env
-    from dotenv import load_dotenv
 
-    load_dotenv(override=False)
-except ImportError:  # pragma: no cover
-    pass
+
+def _env_or_dotenv(name: Optional[str]) -> Optional[str]:
+    """``os.environ[name]``, else that one entry of the project's ``.env``.
+
+    Only the requested variable is read, and ``os.environ`` is not changed, so
+    importing this module never alters settings of the API process.
+    """
+    if not name:
+        return None
+    value = os.getenv(name)
+    if value:
+        return value
+    try:
+        from dotenv import dotenv_values, find_dotenv
+    except ImportError:  # pragma: no cover
+        return None
+    path = find_dotenv(usecwd=True)
+    return (dotenv_values(path).get(name) or None) if path else None
 
 logger = logging.getLogger(__name__)
 
@@ -243,7 +256,7 @@ class LLMChooser:
         # It is passed to the client only and never kept on the instance.
         explicit_key = bool(api_key)
         if not explicit_key:
-            api_key = os.getenv(api_key_env) if api_key_env else None
+            api_key = _env_or_dotenv(api_key_env)
         if provider == "anthropic":
             if client is None:
                 try:
@@ -256,7 +269,7 @@ class LLMChooser:
                 # Keys not scoped to a workspace must name one per request.
                 # The server's workspace is not applied to a caller's own key.
                 workspace_id = (
-                    os.getenv(workspace_id_env) if workspace_id_env and not explicit_key else None
+                    _env_or_dotenv(workspace_id_env) if not explicit_key else None
                 )
                 # No key in the env var: the SDK resolves ANTHROPIC_API_KEY,
                 # ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile itself.
