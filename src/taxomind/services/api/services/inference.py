@@ -9,9 +9,19 @@ from typing import Any, Dict
 
 import pandas as pd
 
+from taxomind.services.api import methods
 from taxomind.services.api.base_service import BasePipelineService
-from taxomind.services.api.models.inference import InferenceResult, PredictionResult
-from taxomind.services.api.sessions import ManagedSession, get_inference_session
+from taxomind.services.api.models.inference import (
+    InferenceMethod,
+    InferenceResult,
+    PredictionResult,
+)
+from taxomind.services.api.sessions import (
+    ManagedSession,
+    get_cascade_session,
+    get_inference_session,
+    get_path_choice_session,
+)
 from taxomind.utils.text_utils import build_text_variable
 
 logger = logging.getLogger(__name__)
@@ -20,9 +30,16 @@ logger = logging.getLogger(__name__)
 class InferencePipelineService(BasePipelineService):
     """Service for executing inference pipeline with job tracking."""
 
-    def __init__(self, session: ManagedSession | None = None) -> None:
+    def __init__(
+        self,
+        session: ManagedSession | None = None,
+        path_session: ManagedSession | None = None,
+        cascade_session: ManagedSession | None = None,
+    ) -> None:
         super().__init__()
         self._session = session or get_inference_session()
+        self._path_session = path_session
+        self._cascade_session = cascade_session
 
     def _send_dramatiq(self, **kwargs) -> None:
         from taxomind.workers.tasks import run_inference
@@ -31,13 +48,51 @@ class InferencePipelineService(BasePipelineService):
             job_id=kwargs["job_id"],
             taxonomy_key=kwargs["taxonomy_key"],
             inference_data=kwargs["inference_data"],
+            llm_api_key=kwargs.get("llm_api_key"),
         )
 
+    def _run_method(
+        self,
+        method: InferenceMethod,
+        taxonomy_key: str,
+        query_texts: list[str],
+        inference_data: Dict[str, Any],
+        llm_api_key: str | None,
+    ) -> Any:
+        """Run the pipeline for ``method``; return its predictions DataFrame."""
+        parameters = {"taxonomy_key": taxonomy_key, "inference_query_input": query_texts}
+        if method == InferenceMethod.engine:
+            result = self._session.run(parameters=parameters)
+            key = "inference_predictions_df"
+        elif method == InferenceMethod.laya_cascade:
+            session = self._cascade_session or get_cascade_session()
+            result = session.run(parameters=parameters)
+            key = "cascade_predictions_df"
+        else:
+            if method == InferenceMethod.llm_path_choice:
+                backend = methods.resolve_llm_backend(inference_data.get("llmBackend"))
+                chooser = methods.build_llm_chooser(backend, llm_api_key)
+            else:
+                chooser = methods.laya_chooser()
+            session = self._path_session or get_path_choice_session()
+            result = session.run(inputs={"path_chooser": chooser}, parameters=parameters)
+            key = "path_predictions_df"
+        return result.get(key) if isinstance(result, dict) else result
+
     def run_pipeline(
-        self, job_id: str, taxonomy_key: str, inference_data: Dict[str, Any]
+        self,
+        job_id: str,
+        taxonomy_key: str,
+        inference_data: Dict[str, Any],
+        llm_api_key: str | None = None,
     ) -> None:
-        """Execute the inference pipeline (called from BackgroundTasks)."""
+        """Execute the inference pipeline (called from BackgroundTasks).
+
+        ``llm_api_key`` is the caller's LLM provider key (llm_path_choice only).
+        It is passed to the LLM client and not stored.
+        """
         try:
+            method = InferenceMethod(inference_data.get("method") or InferenceMethod.engine)
             if self.is_job_canceled(job_id):
                 logger.info("Job %s: skipping inference run (already canceled)", job_id)
                 return
@@ -78,6 +133,7 @@ class InferencePipelineService(BasePipelineService):
             if not query_texts:
                 empty_result = InferenceResult(
                     taxonomyKey=taxonomy_key,
+                    method=method.value,
                     results=[
                         PredictionResult(
                             sentence_id=sentence_id,
@@ -98,8 +154,9 @@ class InferencePipelineService(BasePipelineService):
                 return
 
             logger.info(
-                "Job %s: Running inference pipeline for taxonomy '%s' (%d queries)",
+                "Job %s: Running %s inference for taxonomy '%s' (%d queries)",
                 job_id,
+                method.value,
                 taxonomy_key,
                 len(query_texts),
             )
@@ -114,11 +171,8 @@ class InferencePipelineService(BasePipelineService):
                 message="Performing classification",
             )
 
-            result = self._session.run(
-                parameters={
-                    "taxonomy_key": taxonomy_key,
-                    "inference_query_input": query_texts,
-                },
+            predictions_df = self._run_method(
+                method, taxonomy_key, query_texts, inference_data, llm_api_key
             )
 
             self.job_store.update_job(
@@ -127,8 +181,9 @@ class InferencePipelineService(BasePipelineService):
                 message="Finalizing inference results",
             )
 
-            predictions_df = result.get("inference_predictions_df") if isinstance(result, dict) else result
             taxonomy_df = self._load_taxonomy_df(taxonomy_key)
+            if method != InferenceMethod.engine:
+                _raise_if_all_failed(predictions_df)
 
             inference_result = self._format_results(
                 taxonomy_key=taxonomy_key,
@@ -137,6 +192,7 @@ class InferencePipelineService(BasePipelineService):
                 query_id_to_sentence_id=query_id_to_sentence_id,
                 sentence_texts=sentence_texts,
                 ordered_sentence_ids=ordered_sentence_ids,
+                method=method,
             )
 
             if self.is_job_canceled(job_id):
@@ -201,6 +257,7 @@ class InferencePipelineService(BasePipelineService):
         query_id_to_sentence_id: dict[int, str],
         sentence_texts: dict[str, str],
         ordered_sentence_ids: list[str],
+        method: InferenceMethod = InferenceMethod.engine,
     ) -> InferenceResult:
         if predictions_df is None:
             raise ValueError("Missing inference_predictions_df from pipeline")
@@ -213,6 +270,11 @@ class InferencePipelineService(BasePipelineService):
         code_to_level = {
             row["code"]: int(row["level"]) for _, row in taxonomy_df.iterrows()
         }
+        ancestors = None
+        if method != InferenceMethod.engine:
+            from taxomind.pipelines.cascade_evaluation.nodes import _ancestors
+
+            ancestors = _ancestors(taxonomy_df)
 
         def _coerce_json(value: Any) -> Any:
             if isinstance(value, str):
@@ -242,7 +304,12 @@ class InferencePipelineService(BasePipelineService):
                 path = path[1:]
 
             predictions: dict[int, str] = {}
-            if isinstance(path, list) and path:
+            predicted_code = _clean_code(row.get("predicted_code"))
+            if ancestors is not None:
+                # Path choice and cascade: the predicted code and all its ancestors.
+                for level, code in sorted((ancestors.get(predicted_code) or {}).items()):
+                    predictions[int(level)] = code_to_label.get(code, str(code))
+            elif isinstance(path, list) and path:
                 for idx, code in enumerate(path, start=1):
                     level = code_to_level.get(code, idx)
                     label = code_to_label.get(code, str(code))
@@ -265,6 +332,9 @@ class InferencePipelineService(BasePipelineService):
                 sentence_id=sentence_id,
                 text=text,
                 predictions=predictions,
+                code=predicted_code,
+                confidence=_float_or_none(row.get("score")) if ancestors is not None else None,
+                error=_clean_code(row.get("error")) if ancestors is not None else None,
             )
 
         results: list[PredictionResult] = []
@@ -278,7 +348,32 @@ class InferencePipelineService(BasePipelineService):
                 )
             results.append(result)
 
-        return InferenceResult(taxonomyKey=taxonomy_key, results=results)
+        return InferenceResult(taxonomyKey=taxonomy_key, method=method.value, results=results)
+
+
+def _clean_code(value: Any) -> str | None:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    text = str(value).strip()
+    return text if text and text != "__root__" else None
+
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if pd.isna(out) else out
+
+
+def _raise_if_all_failed(predictions_df: Any) -> None:
+    """Fail the job when no sentence got a prediction because every model call failed
+    (e.g. a rejected LLM key), instead of returning a result full of errors."""
+    if predictions_df is None or len(predictions_df) == 0 or "error" not in predictions_df.columns:
+        return
+    errors = predictions_df["error"].dropna()
+    if len(errors) == len(predictions_df):
+        raise RuntimeError(f"All model calls failed: {str(errors.iloc[0])[:300]}")
 
 
 _service_instance: InferencePipelineService | None = None

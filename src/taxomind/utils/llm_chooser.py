@@ -207,6 +207,7 @@ class LLMChooser:
         effort: Optional[str] = None,
         structured_output: bool = True,
         workspace_id_env: Optional[str] = "ANTHROPIC_WORKSPACE_ID",
+        api_key: Optional[str] = None,
         session: Any = None,
         client: Any = None,
     ):
@@ -238,7 +239,11 @@ class LLMChooser:
         self.structured_output = bool(structured_output)
         self._lock = threading.Lock()
 
-        api_key = os.getenv(api_key_env) if api_key_env else None
+        # An explicit key (e.g. the API caller's own) wins over the environment.
+        # It is passed to the client only and never kept on the instance.
+        explicit_key = bool(api_key)
+        if not explicit_key:
+            api_key = os.getenv(api_key_env) if api_key_env else None
         if provider == "anthropic":
             if client is None:
                 try:
@@ -249,7 +254,10 @@ class LLMChooser:
                         "Install it with: pip install anthropic"
                     ) from exc
                 # Keys not scoped to a workspace must name one per request.
-                workspace_id = os.getenv(workspace_id_env) if workspace_id_env else None
+                # The server's workspace is not applied to a caller's own key.
+                workspace_id = (
+                    os.getenv(workspace_id_env) if workspace_id_env and not explicit_key else None
+                )
                 # No key in the env var: the SDK resolves ANTHROPIC_API_KEY,
                 # ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile itself.
                 client = anthropic.Anthropic(
@@ -264,7 +272,7 @@ class LLMChooser:
             self._client = client
             self._session = None
             self._headers = {}
-        elif api_key_env and not api_key:
+        elif api_key_env and not api_key and not explicit_key:
             raise ValueError(
                 f"Environment variable {api_key_env} is not set; it holds the API key "
                 f"for the {provider} backend (set api_key_env: null for servers without auth)"
@@ -282,6 +290,11 @@ class LLMChooser:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.missing_logprobs = 0
+
+    def __deepcopy__(self, memo):
+        # Holds a live model/client: copies (e.g. by a Kedro MemoryDataset when the
+        # API injects a backend) share this instance instead of failing.
+        return self
 
     @classmethod
     def from_config(cls, config: Dict[str, Any]) -> "LLMChooser":

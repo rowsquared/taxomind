@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 
 from taxomind.services.api.auth import verify_token
+from taxomind.services.api.methods import MethodError, validate_request
 from taxomind.services.api.models.inference import (
+    LLM_KEY_HEADER,
     InferenceJobResponse,
     InferenceRequest,
     InferenceResult,
@@ -36,6 +38,11 @@ async def create_inference_job(
     background_tasks: BackgroundTasks,
     service=Depends(get_inference_service),
     job_store: JobStore = Depends(get_job_store),
+    llm_api_key: str | None = Header(
+        None,
+        alias=LLM_KEY_HEADER,
+        description="Your own LLM provider API key; required for method 'llm_path_choice'. Not stored.",
+    ),
 ) -> InferenceJobResponse:
     """
     Create an inference job for hierarchical classification.
@@ -61,6 +68,17 @@ async def create_inference_job(
     }
     ```
 
+    **Methods** (optional `method` field; default `engine`, the trained models as before):
+    - `llm_path_choice`: retrieves the 30 most similar taxonomy paths and lets an LLM pick
+      the path and how deep the record supports. Optional `llmBackend` names the LLM
+      backend (default `path_choice.backend`, Claude Haiku). Requires your own provider
+      key in the `X-LLM-API-Key` header; the sentences are sent to that provider and the
+      calls are billed to your key. The key is used for this job only and not stored.
+    - `laya_path_choice`: the same retrieval, decided by the local Laya model.
+    - `laya_cascade`: the local Laya top-down / bottom-up cascade.
+
+    For these methods each result also has `code`, `confidence` and, if it failed, `error`.
+
     **Response**: Returns job ID for polling status via `/classify/{jobId}/status`
 
     **Processing**:
@@ -75,6 +93,12 @@ async def create_inference_job(
     - Processing is asynchronous; poll for results
     - All field values are concatenated with field names
     """
+    llm_api_key = (llm_api_key or "").strip() or None
+    try:
+        llm_backend = validate_request(request.method, request.llmBackend, llm_api_key)
+    except MethodError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     job_id = str(uuid4())
     taxonomy_key = request.taxonomyKey
     source_slug = resolve_source_slug(http_request, request.sourceSlug)
@@ -92,9 +116,10 @@ async def create_inference_job(
     )
 
     # Convert request to dict for pipeline
-    inference_data = request.model_dump()
+    inference_data = request.model_dump(mode="json")
     inference_data["sourceSlug"] = source_slug
     inference_data["taxonomyKey"] = scoped_key
+    inference_data["llmBackend"] = llm_backend
 
     # Dispatch pipeline execution
     service.submit(
@@ -102,6 +127,7 @@ async def create_inference_job(
         job_id=job_id,
         taxonomy_key=scoped_key,
         inference_data=inference_data,
+        llm_api_key=llm_api_key,
     )
 
     return InferenceJobResponse(

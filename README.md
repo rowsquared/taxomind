@@ -96,7 +96,7 @@ auth) that maps to the Kedro pipelines:
 - `POST /taxonomies/{job_id}/cancel` (cancel taxonomy job)
 - `POST /taxonomies/{taxonomy_key}/enrich` (run `enrich_taxonomy`)
 - `POST /taxonomies/{taxonomy_key}/build` (run `build_taxonomy`)
-- `POST /classify` and `GET /classify/{job_id}/status` (run `inference_batch` for classification)
+- `POST /classify` and `GET /classify/{job_id}/status` (run `inference_batch` for classification; optional `method`: `llm_path_choice` with the caller's key in `X-LLM-API-Key`, `laya_path_choice`, `laya_cascade` — see `docs/API_TESTING.md`)
 - `POST /classify/{job_id}/cancel` (cancel inference job)
 - `POST /label` and `GET /label/{job_id}/status` (run `inference_batch` for labeling)
 - `POST /label/{job_id}/cancel` (cancel labeling job)

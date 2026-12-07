@@ -54,11 +54,15 @@ def run_inference(
     job_id: str,
     taxonomy_key: str,
     inference_data: dict,
+    llm_api_key: str | None = None,
 ) -> None:
     from taxomind.services.api.services.inference import get_inference_service
 
     get_inference_service().run_pipeline(
-        job_id=job_id, taxonomy_key=taxonomy_key, inference_data=inference_data
+        job_id=job_id,
+        taxonomy_key=taxonomy_key,
+        inference_data=inference_data,
+        llm_api_key=llm_api_key,
     )
 
 

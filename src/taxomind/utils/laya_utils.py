@@ -70,6 +70,11 @@ class LayaChooser:
             "head_max_len": self.head_max_len,
         }
 
+    def __deepcopy__(self, memo):
+        # Holds a live model/client: copies (e.g. by a Kedro MemoryDataset when the
+        # API injects a backend) share this instance instead of failing.
+        return self
+
     @classmethod
     def from_checkpoint(
         cls,

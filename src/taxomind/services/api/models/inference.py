@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
@@ -28,6 +29,18 @@ class InferenceSentence(BaseModel):
         }
 
 
+class InferenceMethod(str, Enum):
+    """How the sentences are classified."""
+
+    engine = "engine"                      # trained taxomind engine (default, unchanged)
+    llm_path_choice = "llm_path_choice"    # top-K paths + prompted LLM; needs the caller's key
+    laya_path_choice = "laya_path_choice"  # top-K paths + local Laya, probability stopping
+    laya_cascade = "laya_cascade"          # local Laya top-down / bottom-up cascade
+
+
+LLM_KEY_HEADER = "X-LLM-API-Key"
+
+
 class InferenceRequest(BaseModel):
     """Request payload for classification inference."""
 
@@ -42,12 +55,30 @@ class InferenceRequest(BaseModel):
         ),
     )
     sentences: List[InferenceSentence] = Field(..., min_length=1, description="List of sentences to classify")
+    method: InferenceMethod = Field(
+        InferenceMethod.engine,
+        description=(
+            "Classification method. 'engine' (default) is the trained taxomind engine. "
+            "'llm_path_choice' sends the request's sentences to an LLM provider and needs the "
+            f"caller's own provider key in the {LLM_KEY_HEADER} header. 'laya_path_choice' and "
+            "'laya_cascade' run a local Laya model."
+        ),
+    )
+    llmBackend: Optional[str] = Field(
+        None,
+        min_length=1,
+        description=(
+            "llm_path_choice only: name of a `type: llm` backend in choice_backends "
+            "(e.g. 'haiku', 'sonnet', 'llm'). Default: path_choice.backend from the server config."
+        ),
+    )
 
     class Config:
         json_schema_extra = {
             "example": {
                 "taxonomyKey": "ISCO",
                 "sourceSlug": "subdomain-domani1",
+                "method": "engine",
                 "sentences": [
                     {
                         "sentence_id": "670ff0e7-d10e-430c-90e5-729a7e362ecc",
@@ -95,6 +126,11 @@ class PredictionResult(BaseModel):
     sentence_id: str = Field(..., description="Sentence identifier")
     text: str = Field(..., description="Concatenated text that was classified")
     predictions: Dict[int, str] = Field(..., description="Predicted labels by level {1: 'label1', 2: 'label2', ...}")
+    code: Optional[str] = Field(None, description="Predicted code (deepest predicted level)")
+    confidence: Optional[float] = Field(
+        None, description="Model confidence for the predicted code (path choice and cascade methods)"
+    )
+    error: Optional[str] = Field(None, description="Why this sentence got no prediction, if it failed")
 
     class Config:
         json_schema_extra = {
@@ -115,6 +151,7 @@ class InferenceResult(BaseModel):
     """Complete inference result."""
 
     taxonomyKey: str = Field(..., description="Taxonomy used")
+    method: Optional[str] = Field(None, description="Classification method used")
     results: List[PredictionResult] = Field(..., description="Predictions for all sentences")
 
     class Config:

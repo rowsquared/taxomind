@@ -266,6 +266,46 @@ curl -X POST "$API_URL/classify/$JOB_ID/cancel" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
+#### Classification method (optional)
+
+Without `method`, `/classify` works exactly as before (`"method": "engine"`, the
+trained taxomind engine). Other methods:
+
+| `method` | What it does | Needs |
+|---|---|---|
+| `engine` (default) | trained taxomind engine | nothing new |
+| `llm_path_choice` | retrieves the 30 most similar taxonomy paths; an LLM picks the path and how deep the record supports (see `docs/CASCADE_INFERENCE_README.md`) | your own LLM provider key in `X-LLM-API-Key` |
+| `laya_path_choice` | same retrieval, decided by the local Laya model | nothing new |
+| `laya_cascade` | local Laya top-down / bottom-up cascade | nothing new |
+
+`llm_path_choice` sends the sentences to the LLM provider and bills your key.
+`llmBackend` picks the backend from `choice_backends` in
+`conf/base/parameters_cascade.yml` (default `path_choice.backend`, Claude Haiku;
+the key must belong to that backend's provider). The key is used for the job's
+LLM client only: it is not stored in the job, the Kedro parameters or the logs.
+With `TASK_BACKEND=dramatiq` it travels to the worker inside the queue message.
+
+```bash
+curl -X POST "$API_URL/classify" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-LLM-API-Key: $ANTHROPIC_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "taxonomyKey": "ISCO",
+    "method": "llm_path_choice",
+    "llmBackend": "haiku",
+    "sentences": [
+      {"sentence_id": "sent_001",
+       "fields": {"Job description": "cooking and selling food", "Industry / workplace": "restaurant"}}
+    ]
+  }'
+```
+
+For these methods each result also has `code` (deepest predicted code),
+`confidence` and, when a sentence failed, `error`; `predictions` lists the code and
+its ancestors by level. If every model call fails (for example a rejected key), the
+job fails with the provider's error. Missing key or an unknown backend: `400`.
+
 ## 5) Labeling endpoints (hierarchical inference)
 
 ### 5.1) `POST /label`

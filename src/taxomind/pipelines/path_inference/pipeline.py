@@ -20,8 +20,21 @@ from taxomind.pipelines.inference import pipeline as inference_pipeline
 from .nodes import build_path_settings, choose_paths, format_path_predictions, load_path_chooser
 
 
-def create_core_pipeline(**kwargs) -> Pipeline:
-    """Path-choice nodes; expects the shared inference setup datasets."""
+def _chooser_node() -> Pipeline:
+    return pipeline(
+        [
+            node(
+                func=load_path_chooser,
+                inputs=["params:path_choice", "params:choice_backends"],
+                outputs="path_chooser",
+                name="load_path_chooser",
+            ),
+        ]
+    )
+
+
+def _choice_nodes() -> Pipeline:
+    """Path choice with ``path_chooser`` as an input dataset."""
     return pipeline(
         [
             node(
@@ -29,12 +42,6 @@ def create_core_pipeline(**kwargs) -> Pipeline:
                 inputs=["params:path_choice", "params:taxonomy_key", "params:taxonomy_profiles"],
                 outputs="path_settings",
                 name="build_path_settings",
-            ),
-            node(
-                func=load_path_chooser,
-                inputs=["params:path_choice", "params:choice_backends"],
-                outputs="path_chooser",
-                name="load_path_chooser",
             ),
             node(
                 func=choose_paths,
@@ -59,8 +66,25 @@ def create_core_pipeline(**kwargs) -> Pipeline:
     )
 
 
+def create_core_pipeline(**kwargs) -> Pipeline:
+    """Path-choice nodes; expects the shared inference setup datasets."""
+    return _chooser_node() + _choice_nodes()
+
+
+def _setup() -> Pipeline:
+    batch = inference_pipeline.create_batch_pipeline()
+    return batch.only_nodes(*SHARED_SETUP_NODE_NAMES, QUERY_LOADER_NODE_NAME)
+
+
 def create_pipeline(**kwargs) -> Pipeline:
     """Standalone: shared inference setup + query loading + path choice."""
-    batch = inference_pipeline.create_batch_pipeline()
-    setup = batch.only_nodes(*SHARED_SETUP_NODE_NAMES, QUERY_LOADER_NODE_NAME)
-    return setup + create_core_pipeline()
+    return _setup() + create_core_pipeline()
+
+
+def create_api_pipeline(**kwargs) -> Pipeline:
+    """For the API: like ``create_pipeline``, but the caller injects ``path_chooser``.
+
+    The API builds the chooser itself (e.g. with the caller's own LLM key), so the
+    key never goes through Kedro parameters.
+    """
+    return _setup() + _choice_nodes()

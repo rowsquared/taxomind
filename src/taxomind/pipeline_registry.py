@@ -61,6 +61,7 @@ def register_pipelines() -> dict[str, Pipeline]:
         "cascade_inference": cascade_inference_pipe,
         "cascade_evaluation": cascade_evaluation_pipe,
         "path_inference": path_inference_pipe,
+        "path_inference_api": path_inference_pipeline.create_api_pipeline(),
         "path_evaluation": path_evaluation_pipe,
     }
 

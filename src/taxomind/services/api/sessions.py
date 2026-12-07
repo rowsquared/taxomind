@@ -204,3 +204,17 @@ def get_error_analysis_session() -> ManagedSession:
     return _get_or_create(
         "error_analysis", lambda: ManagedSession("error_analysis")
     )
+
+
+def get_path_choice_session() -> ManagedSession:
+    """Path choice; the service injects the ``path_chooser`` backend per job."""
+    return _get_or_create(
+        "path_inference_api",
+        lambda: ManagedSession("path_inference_api", extra_inputs=["path_chooser"]),
+    )
+
+
+def get_cascade_session() -> ManagedSession:
+    return _get_or_create(
+        "cascade_inference", lambda: ManagedSession("cascade_inference")
+    )
